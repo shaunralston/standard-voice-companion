@@ -52,3 +52,9 @@ npm test
 ```
 
 The browser tests use a local sample conversation and a synthetic microphone. Standard Voice Companion is an independent community project.
+
+## License
+
+Standard Voice Companion is free and open source under the [MIT License](LICENSE).
+
+Copyright (c) 2026 Shaun Ralston.

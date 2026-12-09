@@ -2,6 +2,7 @@
   "name": "standard-voice-companion",
   "version": "1.0.3",
   "private": true,
+  "license": "MIT",
   "description": "Browser checks for the unpacked Chrome extension",
   "scripts": {
     "test": "node --test --test-concurrency=1 tests/*.test.cjs",
