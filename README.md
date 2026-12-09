@@ -1,13 +1,15 @@
 # Standard Voice Companion
 
+**[Download the Chrome extension (.zip)](./standard-voice-companion.zip?raw=true)**
+
 Take turns speaking in the ChatGPT conversation you already have open. Speak a message, pause, and hear ChatGPT read its answer. When the reply finishes, Companion listens for your next turn. Your selected model, reasoning level, memory settings, and Read Aloud voice all come from ChatGPT.
 
 ## Install in desktop Chrome
 
-1. Download the community ZIP from the latest release. [Get Standard Voice Companion for Chrome](https://github.com/shaunralston/standard-voice-companion/releases/latest)
-2. Extract the ZIP to a folder you’ll keep on your computer. Inside you’ll find **START-HERE.pdf** and a folder called **extension**.
-3. Open `chrome://extensions` in your usual desktop Chrome profile. Turn on **Developer mode**, click **Load unpacked**, and select the **extension** folder that contains `manifest.json`.
-4. Refresh your signed-in ChatGPT tab. The **Standard Voice Companion** panel appears in the lower right, showing **Paused**.
+1. Download the ZIP using the link above. On a Mac, double-click the ZIP to open it. On Windows, right-click it and choose **Extract All**. Move the extracted folder somewhere you’ll keep it. Inside you’ll find **START-HERE.pdf**, a guide with pictures, and a folder called **extension**.
+2. In Chrome, type `chrome://extensions` in the address bar and press **Enter**. Switch on **Developer mode** in the upper right.
+3. Click **Load unpacked**. In the folder you just extracted, select the folder named **extension**.
+4. Refresh your signed-in ChatGPT tab. When you see the **Standard Voice Companion** panel in the lower right, click **Start** to begin.
 
 You’ll need desktop Chrome 120 or later and a ChatGPT account with native dictation and Read Aloud available. This release recognizes English interface controls. [Illustrated quick-start guide (PDF)](docs/START-HERE.pdf)
 
