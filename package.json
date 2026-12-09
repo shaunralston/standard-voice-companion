@@ -1,0 +1,11 @@
+{
+  "name": "standard-voice-companion",
+  "version": "1.0.3",
+  "private": true,
+  "description": "Browser checks for the unpacked Chrome extension",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.cjs",
+    "test:unpacked": "node --test tests/unpacked.cjs"
+  },
+  "devDependencies": { "playwright": "1.62.1" }
+}

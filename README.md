@@ -1,0 +1,52 @@
+# Standard Voice Companion
+
+Take turns speaking in the ChatGPT conversation you already have open. Speak a message, pause, and hear ChatGPT read its answer. When the reply finishes, Companion listens for your next turn. Your selected model, reasoning level, memory settings, and Read Aloud voice all come from ChatGPT.
+
+## Install in desktop Chrome
+
+1. Download the community ZIP from the latest release. [Get Standard Voice Companion for Chrome](https://github.com/shaunralston/standard-voice-companion/releases/latest)
+2. Extract the ZIP to a folder you’ll keep on your computer. Inside you’ll find **START-HERE.pdf** and a folder called **extension**.
+3. Open `chrome://extensions` in your usual desktop Chrome profile. Turn on **Developer mode**, click **Load unpacked**, and select the **extension** folder that contains `manifest.json`.
+4. Refresh your signed-in ChatGPT tab. The **Standard Voice Companion** panel appears in the lower right, showing **Paused**.
+
+You’ll need desktop Chrome 120 or later and a ChatGPT account with native dictation and Read Aloud available. This release recognizes English interface controls. [Illustrated quick-start guide (PDF)](docs/START-HERE.pdf)
+
+![Yesterday’s fictional chat about a new salesman’s starting pay, followed by today’s spoken question with Companion listening.](docs/screenshots/01-listening.png)
+
+## Try a voice turn
+
+Leave the composer empty and click **Start**. Allow microphone access for ChatGPT if Chrome asks. When the panel says **Listening**, say “Reply with the word hello” and pause. Watch for **Thinking**, then **Speaking**. After the answer ends, wait for **Listening** and speak again.
+
+<img src="docs/screenshots/Standard-Voice-Companion.png" width="340" alt="The Companion panel shows Listening for your voice, Thinking while ChatGPT finishes its reply, and Speaking while Read Aloud plays.">
+
+You’ll hear a short tone at the start of the session. Once the panel shows **Listening**, you can switch to another app or minimize Chrome. Keep the chat open and your computer awake. To end background listening, return to the panel and choose **Stop**. If Chrome suspends the tab, return to it and choose **Start** again.
+
+- **Settings → Silence after speech** adjusts how long a pause ends your turn. The default is **1.2 seconds**. Choose from **0.5 to 4.0 seconds**.
+- **Interrupt** lets you take the next turn while ChatGPT is generating or speaking. **Stop** ends the session.
+- **Settings → Read this reply** tries automatic playback on a finished answer with the microphone closed.
+
+## Pick up yesterday’s conversation
+
+“Remember our conversation from yesterday about the new salesman in the office?” In this fictional example, ChatGPT recalls the 40% pay difference and asks whether you’ve talked to your supervisor. Reopen the original chat to continue its thread. In a separate chat, recall depends on the details available through ChatGPT’s memory and chat-history settings. [How memory works in ChatGPT](https://help.openai.com/en/articles/8590148-memory-in-chatgpt)
+
+![The Speaking panel reads a fictional reply about the earlier pay conversation and asks about talking to a supervisor.](docs/screenshots/02-speaking.png)
+
+For more time between phrases, try a 2.0-second pause. [See the pause slider](docs/screenshots/03-pause-setting.png)
+
+## Privacy and support
+
+Companion operates visible controls on chatgpt.com. ChatGPT handles the audio you dictate and the messages you send. A temporary local microphone stream measures volume to recognize pauses. Companion saves the silence setting on your device. The extension uses your existing ChatGPT session and requires no separate API key.
+
+If a reply stays silent, open **Settings → Playback details → Copy details** before retrying. For a first bug report, share that line in this repository’s **Issues** tab. It contains only the version and the steps reached. The download includes the full policy in **privacy.html**.
+
+## Run from source
+
+Chrome can load the repository’s **extension** folder directly. For development checks, use Node.js 22 or later and run the following from the repository root.
+
+```sh
+npm install
+npx playwright install chromium
+npm test
+```
+
+The browser tests use a local sample conversation and a synthetic microphone. Standard Voice Companion is an independent community project.

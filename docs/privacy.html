@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Privacy · Standard Voice Companion</title>
+<style>
+  :root{color-scheme:light dark;--paper:#fafaf5;--ink:#203c33;--muted:#496155;--line:#d2dfd3;--link:#19553e}
+  @media(prefers-color-scheme:dark){:root{--paper:#19231f;--ink:#e9f0e9;--muted:#bacbbf;--line:#48594e;--link:#b6eac6}}
+  *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 Inter,system-ui,sans-serif}
+  main{max-width:47rem;margin:auto;padding:3.2rem 1.4rem 4rem}header{border-bottom:1px solid var(--line);padding-bottom:1.1rem}
+  header p{margin:0;color:var(--muted);font-weight:600}h1{font-size:clamp(2rem,7vw,3rem);line-height:1.1;letter-spacing:-.04em;margin:.3rem 0}
+  h2{font-size:1.25rem;line-height:1.35;margin:1.65rem 0 .3rem}p{margin:.35rem 0 .8rem}a{color:var(--link)}
+</style>
+<main>
+<header><p>Standard Voice Companion · Version 1.0.3</p><h1>Privacy policy</h1></header>
+<p>Standard Voice Companion is an independent Chrome extension. When you start a session, it operates the visible dictation, Send, and Read Aloud controls in your current ChatGPT conversation. The publisher runs no backend for the extension and receives no automatic reports, recordings, transcripts, or chat history.</p>
+<h2>Microphone and playback</h2>
+<p>After you choose Start, the session continues while you use other tabs or apps. Choose Stop in the panel to end it. ChatGPT’s native dictation receives the audio you choose to dictate. A separate, temporary microphone stream in the tab measures sound level so Companion can recognize the end of your turn. Companion discards those samples locally and releases its microphone tracks before the reply plays. It never saves or uploads an audio recording.</p>
+<h2>Messages and activity in ChatGPT</h2>
+<p>Companion temporarily reads the draft transcript, visible message elements and their text, and button and player states. It uses them to send your message once and identify the reply to read. It checks the current conversation path for navigation and the audible status of open chatgpt.com tabs to keep the microphone closed during playback. The activity checks are limited to ChatGPT tabs.</p>
+<p>Operating ChatGPT’s native controls sends your dictated audio and submitted message to ChatGPT in the ordinary course of using the service. ChatGPT processes the conversation and Read Aloud audio under your account settings and its own policies. Sign-in stays with ChatGPT. Companion does not access passwords, cookies, API keys, or authentication tokens. <a href="https://openai.com/policies/privacy-policy/">OpenAI privacy policy</a></p>
+<h2>What stays on your device</h2>
+<p>Chrome’s local extension storage holds one preference, the silence duration. The extension keeps the current turn in memory while it runs. Playback details are fixed step names and the extension version held in the tab. Choosing <strong>Copy details</strong> puts that line on your clipboard. You choose whether to share it and with whom. Reloading the tab clears the details. Removing the extension clears its local preference. You manage messages sent to ChatGPT through ChatGPT’s own conversation and data controls.</p>
+<h2>Limited use</h2>
+<p>The publisher uses extension data only to provide the voice conversation controls described here. It does not sell user data or use it for advertising, credit decisions, or unrelated analytics. Its use and transfer of information follow the Chrome Web Store User Data Policy, including the Limited Use requirements. <a href="https://developer.chrome.com/docs/webstore/program-policies/limited-use">Chrome Web Store Limited Use policy</a></p>
+<h2>Questions</h2>
+<p>For a store installation, contact the publisher through the developer contact on the Chrome Web Store listing. For a directly shared copy, use the contact provided with the download.</p>
+</main>
+</html>

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Local ChatGPT control fixture</title>
+<main>
+  <ol aria-label="Conversation">
+    <li id="older-user" data-message-role="user">Earlier message</li>
+    <li id="older-assistant" data-message-role="assistant" data-message-complete>Earlier reply
+      <div role="group" aria-label="Response actions"><button id="old-read">Read aloud</button></div>
+    </li>
+  </ol>
+  <form></form>
+</main>
+<script>
+  const options = window.fixtureOptions || {};
+  const list = document.querySelector('ol');
+  const form = document.querySelector('form');
+  const stats = window.stats = { starts: 0, finishes: 0, cancels: 0, sends: 0, reads: 0, ends: 0,
+    interruptions: 0, generationStops: 0, wrongReads: 0, overlap: false, sequence: [], activity: [] };
+  function record(step) {
+    stats.sequence.push(step);
+    stats.activity.push({ step, hidden: document.hidden, focused: document.hasFocus(), gesture: navigator.userActivation.isActive });
+  }
+  let recording = null;
+  let player = null;
+  let generation = null;
+  let speaking = false;
+  if (options.newChat) list.replaceChildren();
+  else document.querySelector('#old-read').onclick = () => stats.wrongReads++;
+
+  function editor(value = '') {
+    form.innerHTML = '<textarea id="mobile-composer-prompt" aria-label="Chat with ChatGPT"></textarea>' +
+      '<button type="button" aria-label="Start dictation">Mic</button><button type="submit" aria-label="Send message">Send</button>';
+    const box = form.querySelector('textarea');
+    const send = form.querySelector('[type="submit"]');
+    box.value = value;
+    send.disabled = !value;
+    box.oninput = () => { send.disabled = !box.value.trim(); };
+    form.querySelector('[aria-label="Start dictation"]').onclick = beginRecording;
+    return box;
+  }
+
+  async function beginRecording() {
+    if (recording || speaking) stats.overlap = true;
+    // The test browser has only a file-backed synthetic input device.
+    recording = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stats.starts++;
+    record('listen');
+    form.innerHTML = '<button type="button" aria-label="Cancel dictation">Cancel</button>' +
+      '<button type="button" aria-label="Submit dictation">Done</button>';
+    function closeRecording() {
+      recording.getTracks().forEach(track => track.stop());
+      recording = null;
+    }
+    form.firstElementChild.onclick = () => {
+      stats.cancels++;
+      closeRecording();
+      editor();
+    };
+    form.lastElementChild.onclick = () => {
+      stats.finishes++;
+      record('transcribe');
+      closeRecording();
+      editor();
+      setTimeout(() => {
+        const box = form.querySelector('textarea');
+        if (!box) return;
+        box.value = options.emptyTranscript ? '' : 'A local test message';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }, options.transcriptDelay ?? 220);
+    };
+  }
+
+  function finishResponse(reply) {
+    clearTimeout(generation);
+    editor();
+    reply.setAttribute('data-message-complete', '');
+    reply.textContent = 'A local test reply';
+    const actions = document.createElement('div');
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', 'Response actions');
+    const read = document.createElement('button');
+    read.textContent = 'Read aloud';
+    actions.append(read);
+    reply.append(actions);
+    if (options.desktopReply) {
+      reply.removeAttribute('data-message-role');
+      reply.removeAttribute('data-message-complete');
+      reply.dataset.turnId = reply.id;
+      reply.style.display = 'contents';
+      // The speaker is below the reply, outside of the smaller Copy toolbar.
+      actions.replaceChildren(Object.assign(document.createElement('button'), { textContent: 'Copy' }));
+      read.dataset.testid = 'voice-play-turn-action-button';
+      read.setAttribute('aria-label', 'Play');
+      read.title = 'Read aloud';
+      reply.append(read);
+    }
+    function readerLabel(text) {
+      read.textContent = text;
+      if (options.desktopReply) read.setAttribute('aria-label', text === 'Read aloud' ? 'Play' : text);
+    }
+    read.onclick = () => {
+      if (speaking) {
+        stats.interruptions++;
+        player?.pause();
+        speaking = false;
+        readerLabel('Read aloud');
+        return;
+      }
+      stats.reads++;
+      record('speak');
+      if (recording) stats.overlap = true;
+      speaking = true;
+      readerLabel('Stop reading aloud');
+      if (options.lostControl) {
+        setTimeout(() => { speaking = false; read.remove(); }, 350);
+        return;
+      }
+      player = new Audio('/fixture-output.wav');
+      if (options.mediaOnly) readerLabel('Read aloud');
+      reply.append(player);
+      player.onended = () => {
+        stats.ends++;
+        record('ended');
+        speaking = false;
+        readerLabel('Read aloud');
+      };
+      player.play().catch(error => { window.fixtureError = error.message; });
+    };
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    const text = form.querySelector('textarea')?.value;
+    if (!text) return;
+    stats.sends++;
+    record('send');
+    const user = document.createElement('li');
+    user.id = 'user-' + stats.sends;
+    if (options.promptStyle !== 'unmarked') user.dataset.messageRole = 'user';
+    user.textContent = options.promptStyle === 'decorated' ? 'You · “' + text + '!” · just now' : text;
+    const reply = document.createElement('li');
+    reply.id = 'assistant-' + stats.sends;
+    reply.dataset.messageRole = 'assistant';
+    reply.textContent = 'Generating…';
+    list.append(user, reply);
+    if (options.newChat && stats.sends === 1) history.pushState({}, '', '/c/fixture-created-chat');
+    editor();
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.setAttribute('aria-label', 'Stop generating');
+    stop.textContent = 'Stop generating';
+    stop.onclick = () => { stats.generationStops++; finishResponse(reply); };
+    form.append(stop);
+    if (options.instantReply) finishResponse(reply);
+    else generation = setTimeout(() => finishResponse(reply), options.replyDelay ?? 420);
+  };
+  editor(options.draft || '');
+  if (options.attachment) form.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Remove attachment">File</button>');
+</script>
+</html>
