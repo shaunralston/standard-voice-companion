@@ -1,6 +1,6 @@
 # Standard Voice Companion 1.03
 
-**[Download version 1.03 for Chrome (.zip)](https://github.com/shaunralston/standard-voice-companion/releases/download/v1.03/standard-voice-companion-1.03.zip)** · [Original version 1.0.3](https://github.com/shaunralston/standard-voice-companion/releases/tag/v1.0.3)
+**[Download version 1.03 for Chrome (.zip)](https://github.com/shaunralston/standard-voice-companion/raw/refs/tags/v1.03/standard-voice-companion-1.03.zip)** · [Original version 1.0.3](https://github.com/shaunralston/standard-voice-companion/releases/tag/v1.0.3)
 
 Take turns speaking in the ChatGPT conversation you already have open. Speak a message, pause, and hear ChatGPT read its answer. When the reply finishes, Companion listens for your next turn. Your selected model, reasoning level, memory settings, and Read Aloud voice all come from ChatGPT.
 
