@@ -10,6 +10,7 @@ const VoicePage = (() => {
     '[data-message-author-role="assistant"]', '[data-message-author-role="user"]',
   ].join(',');
   const turnShell = '[data-turn-id], [data-testid^="conversation-turn-"], li[data-message-role], ol[aria-label="Conversation" i] > li';
+  const messageSelector = turnMarker + ', ' + turnShell;
   const attribution = '[data-message-attribution], :is(h2,h3,h4,h5,h6):is(.sr-only,[aria-label])';
   const actionGroup = '[aria-label="Response actions" i], [role="toolbar"][aria-label*="action" i]';
   const buttonSelector = 'button, [role="button"], [role="menuitem"]';
@@ -55,23 +56,43 @@ const VoicePage = (() => {
   function editor() {
     const candidates = [...document.querySelectorAll(editorSelector)].filter(el =>
       visible(el) && (el.matches('textarea') || el.isContentEditable) &&
-      !el.matches(':disabled, [readonly], [aria-disabled="true"]') && !el.closest(turnMarker));
+      !el.matches(':disabled, [readonly], [aria-disabled="true"]') && !el.closest(messageSelector));
     return candidates.length === 1 ? candidates[0] : null;
   }
 
   function composer(previous) {
     const current = editor()?.closest('form, [data-type="unified-composer"], [data-testid="composer"]');
     if (current) return current;
-    if (visible(previous)) return previous;
+    if (previous?.closest(messageSelector)) previous = null;
+    if (visible(previous) && recording(previous)) return previous;
     // Dictation can replace the entire form and remove the text editor.
+    // An older message being edited can also contain Cancel and Done.
     const forms = [...document.querySelectorAll('main form, form[data-type="unified-composer"]')];
-    const candidates = forms.filter(el => visible(el) && recording(el));
-    return candidates.length === 1 ? candidates[0] : null;
+    const candidates = forms.filter(el => !el.closest(messageSelector) && visible(el) && recording(el));
+    if (candidates.length === 1) return candidates[0];
+    return visible(previous) ? previous : null;
   }
 
   const draft = (el = editor()) => el ? normalize(el.value ?? el.innerText) : '';
   const dictate = form => control(form, ['start dictation', 'dictate', 'dictate message', 'start recording']);
   const send = form => control(form, ['send message', 'send prompt', 'send'], ['send-button']);
+  // An alert can coexist with an enabled Send button. Match only visible,
+  // operation-specific errors in this composer, never editable/chat text.
+  function composerError(form, operation) {
+    const id = operation + '-error';
+    const selector = '[role="alert"], [aria-live="assertive"], [data-testid="' + id + '"]';
+    return [...(form?.querySelectorAll(selector) || [])].some(el => {
+      if (!visible(el) || el.closest(bodyContent)) return false;
+      if (el.dataset.testid === id) return true;
+      const text = normalize(el.textContent);
+      if (operation === 'send') {
+        return /(?:failed to|could not|couldn[’']t|unable to) send (?:your |the |this )?message\b|message failed to send/i.test(text);
+      }
+      return /no speech (?:was )?detected/i.test(text) ||
+        /dictat|transcrib|transcription|microphone/i.test(text) &&
+        /error|failed|denied|unavailable|could(?: not|n’t|n't)|try again/i.test(text);
+    });
+  }
   const generatingLabels = ['stop generating', 'stop generating response', 'stop streaming', 'stop response'];
   function stopGenerating() {
     const stop = control(composer(), generatingLabels, ['stop-button']);
@@ -108,7 +129,7 @@ const VoicePage = (() => {
     const followsBody = el => el && (body.contains(el) || (body.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
     for (let parent = body.parentElement; parent; parent = parent.parentElement) {
       if (parent.matches('main, body, html, form, ol, [role="log"], [aria-label="Conversation" i]')) break;
-      const peers = parent.querySelectorAll(turnMarker + ', ' + turnShell);
+      const peers = parent.querySelectorAll(messageSelector);
       if ([...peers].some(el => !body.contains(el) && !el.contains(body)) || parent.querySelector('form')) break;
       if (followsBody(read(parent) || stopRead(parent))) return parent;
       if (withMenu === body && followsBody(control(parent, ['more actions', 'more response actions']))) withMenu = parent;
@@ -279,18 +300,40 @@ const VoicePage = (() => {
     });
   }
 
-  function delay(ms, signal) {
+  // Hidden page timers can be rounded up to a second. Request one extra
+  // wake-up per stability window, never per mutation or audio frame. The
+  // local timer and the performance.now() deadline remain authoritative.
+  function deadline(ms) {
+    const at = performance.now() + ms;
+    if (!document.hidden || !globalThis.chrome?.runtime?.id) return { at };
+    const wake = new AbortController();
+    try {
+      chrome.runtime.sendMessage({ type: 'svc-wake', ms }).then(response => {
+        if (response?.elapsed) wake.abort();
+      }).catch(() => {});
+    } catch { /* The regular page timer is still armed. */ }
+    return { at, wake: wake.signal };
+  }
+
+  function delay(ms, signal, reminder) {
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
-      const abort = () => { clearTimeout(timer); reject(signal.reason); };
-      const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
-      signal.addEventListener('abort', abort, { once: true });
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        reminder?.removeEventListener('abort', done);
+        if (signal.aborted) reject(signal.reason);
+        else resolve();
+      }
+      const timer = setTimeout(done, ms);
+      signal.addEventListener('abort', done);
+      reminder?.addEventListener('abort', done);
     });
   }
 
   // Native control and media events wake background tabs even when Chrome
   // coalesces timers. Keep one timer for stability checks and property-only changes.
-  function waitForChange(ms, signal, media) {
+  function waitForChange(ms, signal, media, reminder) {
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const listeners = new AbortController();
@@ -312,10 +355,11 @@ const VoicePage = (() => {
       media?.addEventListener('ended', wake, options);
       media?.addEventListener('error', wake, options);
       signal.addEventListener('abort', wake, { signal: listeners.signal });
+      reminder?.addEventListener('abort', wake, { signal: listeners.signal });
     });
   }
 
-  async function until(check, signal, timeout, message, interval = 160) {
+  async function until(check, signal, timeout, message, interval = 160, pending) {
     const end = performance.now() + timeout;
     while (true) {
       signal.throwIfAborted();
@@ -323,7 +367,9 @@ const VoicePage = (() => {
       if (found) return found;
       const remaining = end - performance.now();
       if (remaining <= 0) throw new Error(message);
-      await waitForChange(Math.min(interval, remaining), signal);
+      const deadline = pending?.();
+      const next = deadline ? Math.max(1, deadline.at - performance.now()) : interval;
+      await waitForChange(Math.min(next, interval, remaining), signal, null, deadline?.wake);
     }
   }
 
@@ -331,13 +377,15 @@ const VoicePage = (() => {
     let candidate = null;
     let submittedUser = null;
     let sawGenerating = false;
+    let streamingReply = null;
+    let earlyReader = false;
+    let nextScan = 0;
     let accepted = false;
     let draftCleared = false;
     let generationEndedAt = null;
-    let since = 0;
+    let settle;
     const matchDeadline = performance.now() + 20000;
     return until(() => {
-      const list = turns();
       const generating = Boolean(stopGenerating());
       const sent = wasSent();
       if (generating && !sawGenerating && (sent || expected !== undefined || submittedUser)) {
@@ -348,7 +396,30 @@ const VoicePage = (() => {
       if (before.hadDraft && currentEditor && !draft(currentEditor)) { draftCleared = true; note?.('Draft cleared'); }
       if (generating) generationEndedAt = null;
       else if (sawGenerating) generationEndedAt ??= performance.now();
+      // Streaming can mutate on every token. Look for late-mounted turns at
+      // a bounded rate until both are present, then watch just this reply.
+      // Always revalidate the identities as soon as generation stops.
+      if (generating) {
+        candidate = null;
+        if (streamingReply?.root.isConnected) {
+          if (!earlyReader) earlyReader = Boolean(read(actions(streamingReply)));
+          if (submittedUser) return null;
+        }
+        if (performance.now() < nextScan) return null;
+        nextScan = performance.now() + 300;
+      }
+      // The user bubble can appear optimistically, before delivery fails.
+      // An explicit composer error still matters after matching that bubble.
+      if (sent && !generating && composerError(composer(), 'send')) {
+        throw new Error('ChatGPT couldn’t send the message. Check the conversation and draft before retrying.');
+      }
 
+      const list = turns();
+      const reply = list.at(-1);
+      if (generating && reply?.role === 'assistant' && !existed(reply, before)) {
+        streamingReply = reply;
+        earlyReader ||= Boolean(read(actions(reply)));
+      }
       const appended = sent && !generating ? appendedReply(list, before) : null;
       const speaker = appended && read(actions(appended));
       const freshSpeaker = Boolean(speaker && !before.buttons.has(speaker));
@@ -379,7 +450,6 @@ const VoicePage = (() => {
       if (submittedUser && latestUser && !sameUser && !existed(latestUser, before)) {
         throw new Error('A different message appeared before this reply finished.');
       }
-      const reply = list.at(-1);
       const linked = sameUser || (siteConfirmed && appended === reply && newAction);
       if (!linked || reply?.role !== 'assistant' || existed(reply, before) || generating || !finished(reply, sawGenerating)) {
         candidate = null;
@@ -389,20 +459,30 @@ const VoicePage = (() => {
         }
         return null;
       }
-      if (candidate !== reply.key) {
-        candidate = reply.key;
-        since = performance.now();
+      // Even a new speaker may arrive a few tokens before the reply settles.
+      // Compare only the latest reply during this short, in-memory check.
+      const text = reply.root.textContent;
+      const reader = read(actions(reply));
+      if (!candidate || candidate.key !== reply.key || candidate.root !== reply.root ||
+          candidate.text !== text || candidate.reader !== reader) {
+        const changed = Boolean(candidate);
+        candidate = { key: reply.key, root: reply.root, text, reader };
+        // An existing speaker and a momentarily missing Stop button can be
+        // a redraw. Only shorten the wait for an explicit completion or a
+        // fresh speaker appearing on the reply we observed streaming.
+        const confirmed = reply.root.hasAttribute('data-message-complete') ||
+          (sameTurn(streamingReply, reply) && !earlyReader && freshSpeaker);
+        settle = deadline(!changed && confirmed && reader ? 160 : 400);
       }
-      // Settle a React rerender only after a positive completion signal.
-      return performance.now() - since >= 400 ? reply : null;
-    }, signal, timeout, 'Couldn’t identify the finished reply to this message.', 200);
+      return performance.now() >= settle.at ? reply : null;
+    }, signal, timeout, 'Couldn’t identify the finished reply to this message.', 200, () => candidate && settle);
   }
 
   const locate = key => turns().find(turn => turn.role === 'assistant' && turn.key === key);
   const player = () => [...document.querySelectorAll(nativePlayer)].find(visible);
   const playingMedia = () => [...document.querySelectorAll('audio, video')].some(el => !el.paused && !el.ended);
 
-  return { normalize, visible, name, control, editor, composer, draft, dictate, send, stopGenerating,
+  return { normalize, visible, name, control, editor, composer, composerError, draft, dictate, send, stopGenerating,
     cancelRecording, recording, hasAttachment, turns, baseline, newUser, appendedReply, sameTurn, actions, read, more, stopRead, readerActive, finished, nextReply,
-    locate, player, nativePlayer, playingMedia, abortable, delay, waitForChange, until };
+    locate, player, nativePlayer, playingMedia, abortable, deadline, delay, waitForChange, until };
 })();

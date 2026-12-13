@@ -1,10 +1,20 @@
-# Standard Voice Companion
+# Standard Voice Companion 1.03
 
-**[Download the Chrome extension (.zip)](./standard-voice-companion.zip?raw=true)**
+**[Download version 1.03 for Chrome (.zip)](https://github.com/shaunralston/standard-voice-companion/releases/download/v1.03/standard-voice-companion-1.03.zip)** · [Original version 1.0.3](https://github.com/shaunralston/standard-voice-companion/releases/tag/v1.0.3)
 
 Take turns speaking in the ChatGPT conversation you already have open. Speak a message, pause, and hear ChatGPT read its answer. When the reply finishes, Companion listens for your next turn. Your selected model, reasoning level, memory settings, and Read Aloud voice all come from ChatGPT.
 
+## What changed in 1.03
+
+- The microphone waits for ChatGPT’s dictation controls and retries once if the device is busy.
+- Companion does a better job of catching quiet words just before your pause ends. Nearby voices can still count as speech.
+- Listening resumes sooner after playback. Stop and Interrupt handle delayed microphone starts and playback errors more reliably.
+
+The controls, default pause and permissions are unchanged. Chrome uses the numeric version `1.0.3.1` for this release. **Settings → Playback details** shows **v1.03**.
+
 ## Install in desktop Chrome
+
+If you already use Companion, disable the other copy in this Chrome profile before loading 1.03, or use a separate profile. Keep the original folder so you can switch back.
 
 1. Download the ZIP using the link above. On a Mac, double-click the ZIP to open it. On Windows, right-click it and choose **Extract All**. Move the extracted folder somewhere you’ll keep it. Inside you’ll find **START-HERE.pdf**, a guide with pictures, and a folder called **extension**.
 2. In Chrome, type `chrome://extensions` in the address bar and press **Enter**. Switch on **Developer mode** in the upper right.
@@ -37,7 +47,7 @@ For more time between phrases, try a 2.0-second pause. [See the pause slider](do
 
 ## Privacy and support
 
-Companion operates visible controls on chatgpt.com. ChatGPT handles the audio you dictate and the messages you send. A temporary local microphone stream measures volume to recognize pauses. Companion saves the silence setting on your device. The extension uses your existing ChatGPT session and requires no separate API key.
+Companion operates visible controls on chatgpt.com. ChatGPT handles the audio you dictate and the messages you send. A temporary local microphone stream checks volume, repeating sounds, steady tones and changes in frequency to recognize speech and pauses. Companion saves the silence setting on your device. The extension uses your existing ChatGPT session and requires no separate API key.
 
 If a reply stays silent, open **Settings → Playback details → Copy details** before retrying. For a first bug report, share that line in this repository’s **Issues** tab. It contains only the version and the steps reached. The download includes the full policy in **privacy.html**.
 

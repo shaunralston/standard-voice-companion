@@ -1,129 +1,17 @@
-const { test, before, after } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs/promises');
-const http = require('node:http');
-const os = require('node:os');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { open, button, stats, unpacked, waitForListening } = require('./fixture.cjs');
 
-const extension = path.join(__dirname, '../extension');
-const unpacked = process.env.SVC_TEST_UNPACKED === '1';
-let origin = 'https://chatgpt.com';
-let context;
-let browserServer;
-let browser;
-let fixtureServer;
-let temp;
-let fixtureScripts;
-
-// Use a deterministic input with speech-like energy followed by silence.
-// The output has an interior silent interval before the actual end.
-function wave(seconds, tone) {
-  const rate = 44100;
-  const frames = Math.round(rate * seconds);
-  const data = Buffer.alloc(44 + 2 * frames);
-  data.write('RIFF', 0); data.writeUInt32LE(data.length - 8, 4);
-  data.write('WAVEfmt ', 8); data.writeUInt32LE(16, 16);
-  data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22);
-  data.writeUInt32LE(rate, 24); data.writeUInt32LE(rate * 2, 28);
-  data.writeUInt16LE(2, 32); data.writeUInt16LE(16, 34);
-  data.write('data', 36); data.writeUInt32LE(frames * 2, 40);
-  for (let i = 0; i < frames; i++) {
-    const t = i / rate;
-    data.writeInt16LE(tone(t) ? Math.round(Math.sin(t * 2 * Math.PI * 317) * 9000) : 0, 44 + i * 2);
-  }
-  return data;
-}
-
-before(async () => {
-  temp = await fs.mkdtemp(path.join(os.tmpdir(), 'svc-test-'));
-  const input = path.join(temp, 'synthetic-input.wav');
-  await fs.writeFile(input, wave(4, t => t >= 0.55 && t < 1.4));
-  if (!unpacked) {
-    // Worklet module fetches bypass Playwright's page request interception.
-    const module = await fs.readFile(path.join(extension, 'mic-levels.js'));
-    fixtureServer = http.createServer((req, res) => {
-      if (req.url === '/mic-levels.js') {
-        res.writeHead(200, { 'Content-Type': 'text/javascript' });
-        res.end(module);
-      } else { res.writeHead(404); res.end(); }
-    });
-    await new Promise((resolve, reject) => fixtureServer.once('error', reject).listen(0, '127.0.0.1', resolve));
-    origin = 'http://127.0.0.1:' + fixtureServer.address().port;
-  }
-  const extensionArgs = unpacked ? ['--disable-extensions-except=' + extension, '--load-extension=' + extension,
-    '--enable-unsafe-extension-debugging'] : [];
-  // Playwright normally forces every document to stay focused and visible.
-  // Attach to this disposable Chromium with its native tab lifecycle intact.
-  browserServer = await chromium.launchServer({
-    channel: 'chromium', executablePath: process.env.CHROMIUM_PATH, headless: true,
-    ignoreDefaultArgs: ['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
-      '--disable-renderer-backgrounding', ...(unpacked ? ['--disable-extensions'] : [])],
-    args: [...extensionArgs, '--remote-debugging-port=0', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + input],
-  });
-  const profile = browserServer.process().spawnargs.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-  const [port, endpoint] = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).trim().split(/\r?\n/);
-  browser = await chromium.connectOverCDP('ws://127.0.0.1:' + port + endpoint, { noDefaults: true });
-  context = browser.contexts()[0];
-  await context.grantPermissions(['microphone'], { origin });
-  if (unpacked && !context.serviceWorkers().length) {
-    const browserSession = await context.browser().newBrowserCDPSession();
-    await browserSession.send('Extensions.loadUnpacked', { path: extension });
-    await browserSession.detach();
-  }
-  const manifest = JSON.parse(await fs.readFile(path.join(extension, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.manifest_version, 3);
-  const scripts = await Promise.all(manifest.content_scripts[0].js.map(file => fs.readFile(path.join(extension, file), 'utf8')));
-  // The managed-browser suite runs only on the local fixture. It substitutes
-  // the two Chrome extension APIs unavailable to ordinary isolated worlds.
-  fixtureScripts = `if (location.origin === '${origin}') document.addEventListener('DOMContentLoaded', () => {
-    const chrome = {
-      runtime: { getManifest: () => ({version: '${manifest.version}'}), getURL: name => new URL(name + location.search, location.origin).href,
-        sendMessage: async () => ({audible: [...document.querySelectorAll('audio')].some(a => !a.paused && !a.ended)}),
-        onMessage: {addListener() {}} },
-      storage: {local: {get: async () => JSON.parse(localStorage.getItem('fixture-prefs') || '{}'),
-        set: async data => localStorage.setItem('fixture-prefs', JSON.stringify(data))}}
-    };
-    ${scripts.join('\n')}
-  }, {once: true});`;
-  const html = await fs.readFile(path.join(__dirname, 'fixture.html'), 'utf8');
-  const output = wave(2.5, t => t < 0.45 || t > 1.85);
-  // Fulfill every page request locally. No test contacts ChatGPT or a real account.
-  await context.route('**/*', route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    if (!unpacked && url.pathname === '/mic-levels.js') return route.continue();
-    if (url.pathname === '/fixture-output.wav') return route.fulfill({ contentType: 'audio/wav', body: output });
-    if (route.request().isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: html });
-    return route.fulfill({ status: 404, body: '' });
-  });
+test('Playback details identifies the installed version', async t => {
+  const { panel } = await open(t, { newChat: true });
+  const path = require('node:path');
+  const folder = process.env.SVC_EXTENSION_DIR || path.join(__dirname, '../extension');
+  const manifest = require(path.resolve(folder, 'manifest.json'));
+  await button(panel, 'Settings').click();
+  await panel.getByText('Playback details', { exact: true }).click();
+  const label = (await panel.locator('.trace').innerText()).split(' · ')[0];
+  assert.equal(label, 'v' + (manifest.version_name || manifest.version));
 });
-after(async () => {
-  await browser?.close();
-  await browserServer?.close();
-  if (fixtureServer) await new Promise(resolve => fixtureServer.close(resolve));
-  if (temp) await fs.rm(temp, { recursive: true, force: true });
-});
-
-async function open(t, options = {}) {
-  const page = await context.newPage();
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
-  await page.addInitScript(options => { window.fixtureOptions = options; }, options);
-  if (!unpacked) {
-    const testWorld = await context.newCDPSession(page);
-    await testWorld.send('Page.enable');
-    await testWorld.send('Page.addScriptToEvaluateOnNewDocument', { worldName: 'Local voice fixture', source: fixtureScripts });
-  }
-  await page.goto(origin + (options.blockWorklet ? '/?block-worklet' : '/'));
-  await page.bringToFront();
-  const panel = page.getByRole('region', { name: 'Standard Voice Companion' });
-  await panel.getByRole('button', { name: 'Start', exact: true }).waitFor({ timeout: 5000 });
-  return { page, panel };
-}
-const button = (panel, name) => panel.getByRole('button', { name, exact: true });
-const stats = page => page.evaluate(() => window.stats);
 
 const backgroundCases = [
   { situation: 'another tab is selected', turns: 2 },
@@ -134,12 +22,12 @@ if (!unpacked) backgroundCases.push({ situation: 'a hidden tab cannot load the w
 for (const { situation, turns, minimize, blockWorklet } of backgroundCases) {
   test('voice turns continue while ' + situation, async t => {
     const { page, panel } = await open(t, { desktopReply: true, blockWorklet, replyDelay: 1600 });
-    await button(panel, 'Start').click();
-    await panel.getByText('Listening', { exact: true }).waitFor({ timeout: 10000 });
-    const driver = await context.newCDPSession(page);
+    const driver = await page.context().newCDPSession(page);
     const { windowId } = await driver.send('Browser.getWindowForTarget');
     let targetId;
     try {
+      await button(panel, 'Start').click();
+      await waitForListening(driver);
       if (!minimize) {
         ({ targetId } = await driver.send('Target.createTarget', { url: 'about:blank', newWindow: false }));
         await driver.send('Target.activateTarget', { targetId });
@@ -164,7 +52,7 @@ for (const { situation, turns, minimize, blockWorklet } of backgroundCases) {
       const background = result.stats.activity.slice(1);
       assert.ok(background.every(step => !step.focused), 'the voice tab stayed unfocused');
       assert.ok(background.every(step => step.hidden), 'the voice tab stayed hidden');
-      assert.equal(background.findLast(step => step.step === 'speak').gesture, false);
+      for (const step of background.filter(step => step.step === 'speak')) assert.equal(step.gesture, false);
     } finally {
       if (targetId) await driver.send('Target.closeTarget', { targetId });
       else await driver.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
@@ -343,7 +231,7 @@ test('Chrome freezing the page ends capture and resuming the page does not submi
   const { page, panel } = await open(t);
   await button(panel, 'Start').click();
   await panel.getByText('Listening', { exact: true }).waitFor();
-  const driver = await context.newCDPSession(page);
+  const driver = await page.context().newCDPSession(page);
   try {
     await driver.send('Page.setWebLifecycleState', { state: 'frozen' });
     await driver.send('Page.setWebLifecycleState', { state: 'active' });

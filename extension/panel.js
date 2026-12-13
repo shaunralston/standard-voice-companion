@@ -101,7 +101,8 @@ const VoicePanel = (() => {
     test.title = 'Test native Read Aloud with a typed message';
     const details = make('details', prefs);
     make('summary', details, 'Playback details');
-    const version = 'v' + chrome.runtime.getManifest().version;
+    const manifest = chrome.runtime.getManifest();
+    const version = 'v' + (manifest.version_name || manifest.version);
     const log = make('p', details, version + ' · No playback check yet.', 'trace');
     const copy = make('button', details, 'Copy details', 'test');
     let stages = [];
@@ -145,10 +146,14 @@ const VoicePanel = (() => {
       prefs.hidden = !prefs.hidden;
       settings.setAttribute('aria-expanded', String(!prefs.hidden));
     };
+    primary.onkeydown = event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    };
     primary.onclick = event => {
       if (!event.isTrusted) return;
       if (active) onStop();
-      else onStart('voice');
+      // A second click on Stop can land on the newly restored Start button.
+      else if (event.detail <= 1) onStart('voice');
     };
     interrupt.onclick = event => { if (event.isTrusted) onInterrupt(); };
     test.onclick = event => { if (event.isTrusted) onStart('read'); };

@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Standard Voice Companion",
-  "version": "1.0.3",
+  "version": "1.0.3.1",
+  "version_name": "1.03",
   "minimum_chrome_version": "120",
   "description": "Take turns speaking in your current ChatGPT conversation with native dictation and Read Aloud.",
   "icons": {
@@ -19,7 +20,7 @@
   }],
   "content_scripts": [{
     "matches": ["https://chatgpt.com/*"],
-    "js": ["page.js", "read-aloud.js", "microphone.js", "panel.js", "companion.js"],
+    "js": ["page.js", "read-aloud.js", "mic-levels.js", "microphone.js", "panel.js", "companion.js"],
     "run_at": "document_idle"
   }]
 }

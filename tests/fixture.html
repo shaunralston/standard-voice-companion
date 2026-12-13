@@ -17,7 +17,22 @@
   const form = document.querySelector('form');
   const stats = window.stats = { starts: 0, finishes: 0, cancels: 0, sends: 0, reads: 0, ends: 0,
     interruptions: 0, generationStops: 0, wrongReads: 0, overlap: false, sequence: [], activity: [] };
+  const mark = event => {
+    if (options.timing) (stats.timings ??= []).push({ event, ms: performance.now() });
+  };
+  if (options.timing) {
+    document.addEventListener('click', e => {
+      const target = e.composedPath()[0];
+      if (!target.matches?.('button.primary') || target.textContent !== 'Start') return;
+      mark('start');
+      const panel = target.closest('section');
+      new MutationObserver(() => {
+        if (panel.dataset.state === 'listening') mark('listening');
+      }).observe(panel, { attributes: true, attributeFilter: ['data-state'] });
+    }, true);
+  }
   function record(step) {
+    mark(step);
     stats.sequence.push(step);
     stats.activity.push({ step, hidden: document.hidden, focused: document.hasFocus(), gesture: navigator.userActivation.isActive });
   }
@@ -42,12 +57,18 @@
 
   async function beginRecording() {
     if (recording || speaking) stats.overlap = true;
+    if (options.startDelay) await new Promise(resolve => setTimeout(resolve, options.startDelay));
     // The test browser has only a file-backed synthetic input device.
     recording = await navigator.mediaDevices.getUserMedia({ audio: true });
     stats.starts++;
     record('listen');
     form.innerHTML = '<button type="button" aria-label="Cancel dictation">Cancel</button>' +
       '<button type="button" aria-label="Submit dictation">Done</button>';
+    if (options.recordingGap) {
+      const done = form.lastElementChild;
+      setTimeout(() => { done.disabled = true; }, 600);
+      setTimeout(() => { done.disabled = false; }, 600 + options.recordingGap);
+    }
     function closeRecording() {
       recording.getTracks().forEach(track => track.stop());
       recording = null;
@@ -58,20 +79,32 @@
       editor();
     };
     form.lastElementChild.onclick = () => {
+      if (Number(document.documentElement.dataset.meterLive) > 0) stats.overlap = true;
       stats.finishes++;
       record('transcribe');
       closeRecording();
       editor();
+      if (options.stagedTranscript || options.partialTranscript) {
+        const box = form.querySelector('textarea');
+        box.value = 'A partial';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (options.stagedTranscript) {
+        setTimeout(() => form.setAttribute('aria-busy', 'true'), 100);
+        setTimeout(() => form.removeAttribute('aria-busy'), 800);
+      }
       setTimeout(() => {
         const box = form.querySelector('textarea');
         if (!box) return;
         box.value = options.emptyTranscript ? '' : 'A local test message';
+        mark('transcript');
         box.dispatchEvent(new Event('input', { bubbles: true }));
       }, options.transcriptDelay ?? 220);
     };
   }
 
   function finishResponse(reply) {
+    mark('reply');
     clearTimeout(generation);
     editor();
     reply.setAttribute('data-message-complete', '');
@@ -99,7 +132,7 @@
       read.textContent = text;
       if (options.desktopReply) read.setAttribute('aria-label', text === 'Read aloud' ? 'Play' : text);
     }
-    read.onclick = () => {
+    read.onclick = async () => {
       if (speaking) {
         stats.interruptions++;
         player?.pause();
@@ -107,16 +140,36 @@
         readerLabel('Read aloud');
         return;
       }
+      if (options.playerDelay) await new Promise(resolve => setTimeout(resolve, options.playerDelay));
       stats.reads++;
       record('speak');
-      if (recording) stats.overlap = true;
+      if (recording || Number(document.documentElement.dataset.meterLive) > 0) stats.overlap = true;
       speaking = true;
       readerLabel('Stop reading aloud');
       if (options.lostControl) {
         setTimeout(() => { speaking = false; read.remove(); }, 350);
         return;
       }
+      if (options.failedPlayer) {
+        const broken = new Audio();
+        reply.append(broken);
+        broken.dispatchEvent(new Event('error'));
+        return;
+      }
       player = new Audio('/fixture-output.wav');
+      player.onplaying = () => mark('playing');
+      if (options.buffering) {
+        player.addEventListener('playing', () => {
+          setTimeout(() => {
+            player.pause();
+            readerLabel('Read aloud');
+            setTimeout(() => {
+              readerLabel('Stop reading aloud');
+              player.play().catch(error => { window.fixtureError = error.message; });
+            }, options.buffering);
+          }, 250);
+        }, { once: true });
+      }
       if (options.mediaOnly) readerLabel('Read aloud');
       reply.append(player);
       player.onended = () => {
@@ -124,6 +177,11 @@
         record('ended');
         speaking = false;
         readerLabel('Read aloud');
+        if (options.rearmDelay) {
+          const mic = form.querySelector('[aria-label="Start dictation"]');
+          mic.disabled = true;
+          setTimeout(() => { mic.disabled = false; }, options.rearmDelay);
+        }
       };
       player.play().catch(error => { window.fixtureError = error.message; });
     };
@@ -133,6 +191,7 @@
     event.preventDefault();
     const text = form.querySelector('textarea')?.value;
     if (!text) return;
+    stats.lastSent = text;
     stats.sends++;
     record('send');
     const user = document.createElement('li');

@@ -8,15 +8,31 @@ const VoiceRead = (() => {
     const limit = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
     const tone = context.createOscillator();
     const gain = context.createGain();
+    let output, player;
     try {
       await ui.abortable(unlocked, limit);
+      limit.throwIfAborted();
+      // Older Chrome can defer the first HTML audio load in a hidden tab
+      // even when Web Audio has already played. Route the same Start tone
+      // through a temporary audio element while the tab is still visible.
+      // This stream contains only the oscillator, never microphone input.
+      let destination = context.destination;
+      try {
+        output = context.createMediaStreamDestination();
+        player = new Audio();
+        player.srcObject = output.stream;
+        await ui.abortable(player.play(), AbortSignal.any([limit, AbortSignal.timeout(1200)]));
+        destination = output;
+      } catch {
+        limit.throwIfAborted(); // Fall back to the original Web Audio output.
+      }
       limit.throwIfAborted();
       const now = context.currentTime;
       tone.frequency.value = 523.25;
       gain.gain.setValueAtTime(0, now);
       gain.gain.linearRampToValueAtTime(0.12, now + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      tone.connect(gain).connect(context.destination);
+      tone.connect(gain).connect(destination);
       const ended = new Promise(resolve => { tone.onended = resolve; });
       tone.start(now);
       tone.stop(now + 0.17);
@@ -27,6 +43,11 @@ const VoiceRead = (() => {
     } finally {
       tone.disconnect();
       gain.disconnect();
+      if (player) {
+        player.pause();
+        player.srcObject = null;
+      }
+      output?.stream.getTracks().forEach(track => track.stop());
     }
   }
 
@@ -44,7 +65,7 @@ const VoiceRead = (() => {
     };
     if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
     try {
-      await ui.delay(120, signal);
+      if (!find()) await ui.delay(120, signal);
       if (!find() && trigger.getAttribute('aria-haspopup') === 'menu' && trigger.getAttribute('aria-expanded') !== 'true') {
         trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
       }
@@ -106,12 +127,17 @@ const VoiceRead = (() => {
     }
 
     observeMedia() {
+      const owned = el => this.sent && el instanceof HTMLAudioElement &&
+        (this.turn?.root.contains(el) || el.closest(ui.nativePlayer)) &&
+        !el.closest('pre, code, .markdown, [data-message-content]');
+      // A source can fail before dispatching its first play event.
+      document.addEventListener('error', event => {
+        if (!this.media && owned(event.target)) this.mediaError = true;
+      }, { capture: true, signal: this.events.signal });
       const capture = event => {
         const el = event.target;
-        if (!this.sent || !(el instanceof HTMLAudioElement)) return;
         // Only the reply or an identified native reader can own this end signal.
-        if (!this.turn?.root.contains(el) && !el.closest(ui.nativePlayer)) return;
-        if (el.closest('pre, code, .markdown, [data-message-content]')) return;
+        if (!owned(el)) return;
         if (el !== this.media) {
           this.media = el;
           el.addEventListener('ended', () => { if (el === this.media) this.mediaEnded = true; }, { signal: this.events.signal });
@@ -162,7 +188,8 @@ const VoiceRead = (() => {
       signal.throwIfAborted();
       const latest = ui.turns().at(-1);
       if (latest?.role !== 'assistant' || (latest.key !== this.key && latest.root !== turn.root) ||
-          ui.stopGenerating() || !ui.visible(action)) {
+          ui.stopGenerating() || !ui.finished(latest) || !ui.visible(action) ||
+          action.matches(':disabled, [aria-disabled="true"]')) {
         throw new Error('The conversation changed before Read Aloud could start.');
       }
       if (activeOnPage()) throw new Error('Playback already started. Choose Start after it finishes.');
@@ -179,6 +206,7 @@ const VoiceRead = (() => {
       let checkedMenu = false;
       let checkedClosedMenu = false;
       let missingEndSince = 0;
+      let progress = null;
       while (performance.now() - began < 1800000) {
         signal.throwIfAborted();
         const state = this.sample();
@@ -187,8 +215,21 @@ const VoiceRead = (() => {
           onStart();
           announced = true;
         }
-        if (!state.stop && !(this.media && !this.media.paused && !this.media.ended) &&
-            (this.mediaEnded || state.returnedToIdle)) return;
+        // Once we have observed the reply's own audio, pausing or buffering
+        // cannot become a completion just because its toolbar looks idle.
+        const complete = this.media ? this.mediaEnded || this.media.ended : state.returnedToIdle;
+        if (!state.stop && complete) return;
+        // A play event can precede a stalled load. A silent passage still
+        // advances the media clock. Leave deliberate pauses alone and
+        // never treat a motionless player as a successful end.
+        if (this.media && (!this.media.paused || complete)) {
+          const position = this.media.currentTime;
+          if (!progress || this.media !== progress.media || position !== progress.position) {
+            progress = { media: this.media, position, at: performance.now() };
+          } else if (performance.now() - progress.at >= 20000) {
+            throw new Error('Read Aloud stalled. Check playback in ChatGPT before choosing Start.');
+          }
+        } else progress = null;
         const elapsed = performance.now() - began;
         // Menu-only readers sometimes expose the Stop action only while this menu is open.
         if (this.usedMenu && !checkedMenu && !this.started && elapsed > 900) {
@@ -206,7 +247,7 @@ const VoiceRead = (() => {
         }
         // A lost toggle, a buffering pause, or Chrome’s speaker indicator going
         // quiet cannot prove completion. Keep the microphone closed.
-        if (this.started && !state.stop && (!this.media || this.media.paused) && !state.returnedToIdle && !isAudible()) {
+        if (this.started && !state.stop && (!this.media || this.media.paused) && !complete && !isAudible()) {
           missingEndSince ||= performance.now();
           if (performance.now() - missingEndSince > 5000) {
             throw new Error('Playback end is unclear. Choose Start after the audio finishes.');
@@ -219,18 +260,30 @@ const VoiceRead = (() => {
 
     async stop(signal) {
       if (!this.sent) return true;
+      signal.throwIfAborted();
       let state = this.sample();
       if (!state.stop && !this.media && this.usedMenu && !ui.visible(this.menu)) {
         await this.reopenMenu(signal);
         state = this.sample();
       }
+      // A click may already be in flight, with no player to stop yet. Never
+      // click Play a second time or assume a missing control means silence.
+      if (!this.started && !state.stop && !this.media) {
+        try {
+          state = await ui.until(() => {
+            const current = this.sample();
+            return current.stop || this.media ? current : null;
+          }, signal, 2000, 'Playback did not appear.');
+        } catch { return false; }
+      }
+      signal.throwIfAborted();
       if (state.stop) {
         state.stop.click();
         if (this.activeSurface === 'menu') await this.reopenMenu(signal);
         try {
           await ui.until(() => {
             const current = this.sample();
-            if (current.stop) return false;
+            if (current.stop || (this.media && !this.media.paused && !this.media.ended)) return false;
             const resumed = ['resume', 'resume playback', 'resume reading aloud', 'resume read aloud'];
             return current.returnedToIdle || this.media?.paused || ui.control(current.player, resumed) ||
               (this.turn && ui.control(ui.actions(this.turn), resumed)) || ui.control(this.menu, resumed);

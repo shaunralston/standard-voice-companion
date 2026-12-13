@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-const extension = path.join(__dirname, '../extension');
+const extension = process.env.SVC_EXTENSION_DIR || path.join(__dirname, '../extension');
 let browser;
 before(async () => {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, channel: 'chromium' });
@@ -398,3 +398,207 @@ for (const variant of ['no Send', 'draft retained', 'existing speaker moved', 'h
     assert.match(result, /Couldn’t identify the finished reply/);
   });
 }
+
+test('an empty old form cannot hide the only active native recorder', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(() => {
+    const previous = document.querySelector('form');
+    previous.replaceChildren();
+    previous.insertAdjacentHTML('afterend', '<form id="recording"><button>Cancel</button><button>Done</button></form>');
+    const form = VoicePage.composer(previous);
+    const rec = VoicePage.recording(form);
+    return [form.id, rec?.cancel.textContent, rec?.finish.textContent];
+  });
+  assert.deepEqual(result, ['recording', 'Cancel', 'Done']);
+});
+
+test('a player error before play pauses without waiting for a stuck Stop button', async t => {
+  const page = await fixture(t);
+  const reason = await page.evaluate(async () => {
+    const read = document.querySelector('#first-answer button');
+    read.onclick = () => {
+      read.textContent = 'Stop reading aloud';
+      const audio = document.createElement('audio');
+      read.parentElement.append(audio);
+      audio.dispatchEvent(new Event('error'));
+    };
+    const playback = new VoiceRead.Playback(VoicePage.turns().at(-1));
+    const signal = AbortSignal.timeout(2500);
+    try {
+      await playback.activate(signal);
+      await playback.waitForEnd(signal, () => {}, () => false);
+    } catch (error) { return error.message; }
+    finally { playback.dispose(); }
+  });
+  assert.match(reason, /Read Aloud encountered an audio error/);
+});
+
+test('a brief Stop-generating redraw with a pre-existing speaker is not a finished reply', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const before = VoicePage.baseline();
+    document.querySelector('ol').insertAdjacentHTML('beforeend',
+      '<li id="u" data-message-role="user">Hello</li>' +
+      '<li id="a" data-message-role="assistant"><p>Partial</p><button>Read aloud</button></li>');
+    const stop = document.createElement('button');
+    stop.setAttribute('aria-label', 'Stop generating');
+    const form = document.querySelector('form');
+    form.append(stop);
+    const signal = AbortSignal.timeout(3500);
+    const pending = VoicePage.nextReply(before, 'Hello', signal, { wasSent: () => true });
+    stop.remove();
+    setTimeout(() => form.append(stop), 250);
+    setTimeout(() => {
+      document.querySelector('#a p').textContent = 'Complete';
+      stop.remove();
+    }, 550);
+    const reply = await pending;
+    return reply.root.querySelector('p').textContent;
+  });
+  assert.equal(result, 'Complete');
+});
+
+test('a fresh speaker cannot authorize playback while the reply is still changing', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const before = VoicePage.baseline();
+    document.querySelector('ol').insertAdjacentHTML('beforeend',
+      '<li id="u" data-message-role="user">Hello</li>' +
+      '<li id="a" data-message-role="assistant"><p>First</p></li>');
+    const stop = document.createElement('button');
+    stop.setAttribute('aria-label', 'Stop generating');
+    const form = document.querySelector('form');
+    form.append(stop);
+    const body = document.querySelector('#a p');
+    const pending = VoicePage.nextReply(before, 'Hello', AbortSignal.timeout(3000), { wasSent: () => true });
+    stop.remove();
+    body.insertAdjacentHTML('afterend', '<button>Read aloud</button>');
+    setTimeout(() => { body.textContent = 'Still streaming'; }, 90);
+    setTimeout(() => { body.textContent = 'Not done'; }, 190);
+    setTimeout(() => { body.textContent = 'Complete'; }, 285);
+    return (await pending).root.querySelector('p').textContent;
+  });
+  assert.equal(result, 'Complete');
+});
+
+test('a reply that changes while its menu is loading cannot start an old reader', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const actions = document.querySelector('#first-answer [role="group"]');
+    actions.innerHTML = '<button aria-label="More actions" aria-controls="commands">…</button>';
+    let clicked = false;
+    actions.firstChild.onclick = () => {
+      const menu = document.createElement('div');
+      menu.id = 'commands';
+      menu.setAttribute('role', 'menu');
+      document.body.append(menu);
+      setTimeout(() => {
+        document.querySelector('ol').insertAdjacentHTML('beforeend', '<li data-message-role="user">Another request</li>');
+        menu.innerHTML = '<button role="menuitem">Read aloud</button>';
+        menu.onclick = () => { clicked = true; };
+      }, 80);
+    };
+    const playback = new VoiceRead.Playback(VoicePage.turns().at(-1));
+    try { await playback.activate(AbortSignal.timeout(3000)); }
+    catch (error) { return { message: error.message, clicked }; }
+    finally { playback.dispose(); }
+  });
+  assert.equal(result.clicked, false);
+  assert.match(result.message, /conversation changed/);
+});
+
+for (const mode of ['stalled', 'stuck Stop control', 'slow but progressing']) {
+  test('owned player monitoring handles ' + mode + ' without another click', async t => {
+    const page = await fixture(t);
+    const outcome = await page.evaluate(async mode => {
+      let now = 1;
+      performance.now = () => now;
+      let clicks = 0;
+      const read = document.querySelector('#first-answer button');
+      read.onclick = () => clicks++;
+      const playback = new VoiceRead.Playback(VoicePage.turns().at(-1));
+      read.textContent = 'Stop reading aloud';
+      const media = playback.media = new Audio();
+      let position = 0, ended = mode === 'stuck Stop control';
+      Object.defineProperties(media, {
+        currentTime: { get: () => position }, ended: { get: () => ended }, paused: { get: () => ended },
+      });
+      const work = playback.waitForEnd(AbortSignal.timeout(1800), () => {}, () => false)
+        .then(() => 'complete', e => e.message);
+      // Simulate two long windows with and without position updates.
+      for (let step = 1; step <= 2; step++) {
+        now += 22000;
+        if (mode === 'slow but progressing') position++;
+        read.dataset.step = String(step);
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      if (mode === 'slow but progressing') {
+        ended = true;
+        read.textContent = 'Read aloud';
+        media.dispatchEvent(new Event('ended'));
+      }
+      const result = await work;
+      playback.dispose();
+      return { result, clicks };
+    }, mode);
+    assert.equal(outcome.clicks, 0);
+    if (mode === 'slow but progressing') assert.equal(outcome.result, 'complete');
+    else assert.match(outcome.result, /playback.*stalled|Read Aloud.*stalled/i);
+  });
+}
+
+test('an explicit failure after Send stops waiting and never retries the submission', async t => {
+  const page = await fixture(t);
+  const outcome = await page.evaluate(async () => {
+    const editor = document.querySelector('textarea');
+    editor.value = 'Request';
+    const before = VoicePage.baseline();
+    editor.value = '';
+    let clicks = 0;
+    document.addEventListener('click', () => clicks++);
+    const work = VoicePage.nextReply(before, 'Request', AbortSignal.timeout(1700), { wasSent: () => true })
+      .then(() => 'complete', e => e.message);
+    editor.form.insertAdjacentHTML('beforeend', '<div role="alert">Failed to send message. Try again.</div>');
+    return { result: await work, clicks };
+  });
+  assert.equal(outcome.clicks, 0);
+  assert.match(outcome.result, /send.*failed|couldn.t send|send error/i);
+});
+
+test('a visible send error after an optimistic user bubble ends the wait without reading or retrying', async t => {
+  const page = await fixture(t);
+  const outcome = await page.evaluate(async () => {
+    const editor = document.querySelector('textarea');
+    editor.value = 'Request';
+    const before = VoicePage.baseline();
+    editor.value = '';
+    document.querySelector('ol').insertAdjacentHTML('beforeend', '<li data-message-role="user">Request</li>');
+    let clicks = 0, matched = false;
+    document.addEventListener('click', () => clicks++);
+    const work = VoicePage.nextReply(before, 'Request', AbortSignal.timeout(2000), {
+      wasSent: () => true, onUser: () => { matched = true; },
+    }).then(() => 'complete', e => e.message);
+    editor.form.insertAdjacentHTML('beforeend', '<div role="alert">Message failed to send. <button>Retry</button></div>');
+    return { result: await work, clicks, matched };
+  });
+  assert.equal(outcome.matched, true);
+  assert.equal(outcome.clicks, 0);
+  assert.match(outcome.result, /send.*failed|couldn.t send|send error/i);
+});
+
+test('a form for editing a prior message cannot become the replacement recorder', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(() => {
+    const previous = document.querySelector('main > form');
+    previous.replaceChildren();
+    const oldMessage = document.querySelector('#first-user');
+    oldMessage.insertAdjacentHTML('beforeend',
+      '<form id="edit"><textarea>Earlier draft</textarea><button>Cancel</button><button>Done</button></form>');
+    const first = VoicePage.composer(previous);
+    previous.insertAdjacentHTML('afterend',
+      '<form id="actual"><button>Cancel dictation</button><button>Submit dictation</button></form>');
+    const second = VoicePage.composer(previous);
+    return [VoicePage.recording(first)?.finish.textContent ?? null, second?.id];
+  });
+  assert.deepEqual(result, [null, 'actual']);
+});

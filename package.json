@@ -1,6 +1,6 @@
 {
   "name": "standard-voice-companion",
-  "version": "1.0.3",
+  "version": "1.0.3+upgrade.1",
   "private": true,
   "license": "MIT",
   "description": "Browser checks for the unpacked Chrome extension",

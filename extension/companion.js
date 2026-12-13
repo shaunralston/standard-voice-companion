@@ -3,77 +3,156 @@
   if (window.top !== window || document.getElementById('standard-voice-companion')) return;
   let session = null;
   let audible = false;
+  let audioChange = new AbortController();
   const panel = VoicePanel.mount(start, () => stop(''), interrupt);
 
-  async function checkAudio(signal) {
-    signal.throwIfAborted();
-    const state = await chrome.runtime.sendMessage({ type: 'svc-audio-check' });
-    signal.throwIfAborted();
-    if (typeof state?.audible !== 'boolean') throw new Error('Couldn’t check tab audio. Reload this ChatGPT tab.');
-    audible = state.audible;
-    return audible || VoiceRead.activeOnPage();
+  function audioChanged() {
+    const previous = audioChange;
+    audioChange = new AbortController();
+    previous.abort();
   }
 
-  async function waitForQuiet(signal) {
+  async function checkAudio(signal) {
+    // A sleeping extension worker may lose a message. Retry only this read,
+    // never a native action, and never let an unanswered request trap Stop.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal.throwIfAborted();
+      const revision = audioChange;
+      const limit = AbortSignal.any([signal, AbortSignal.timeout(1800)]);
+      let state;
+      try {
+        state = await ui.abortable(chrome.runtime.sendMessage({ type: 'svc-audio-check' }), limit);
+      } catch { /* Retry a transient disconnect below. */ }
+      signal.throwIfAborted();
+      if (typeof state?.audible === 'boolean') {
+        if (revision === audioChange) audible = state.audible;
+        const player = VoiceRead.activeOnPage();
+        if (!state.audible && !audible && !player) return null;
+        return { onlyHere: !player && state.onlyHere === true };
+      }
+      if (attempt === 0) await ui.delay(100, signal);
+    }
+    throw new Error('Couldn’t check tab audio. Reload this ChatGPT tab.');
+  }
+
+  async function waitForQuiet(signal, confirmedEnd = false) {
     const deadline = performance.now() + 12000;
-    let quietSince = null;
+    let quiet = null;
+    let revision = audioChange;
+    // A known cue or owned media end still needs a quiet tail and two
+    // checks. Retain the longer guard after interruption or other playback.
+    let guard = confirmedEnd ? 320 : 850;
     while (true) {
-      if (await checkAudio(signal)) quietSince = null;
-      else quietSince ??= performance.now();
-      if (quietSince !== null && performance.now() - quietSince >= 850) return;
-      if (performance.now() >= deadline) throw new Error('Finish or stop playback in your ChatGPT tabs, then choose Start.');
-      await ui.delay(220, signal);
+      const busy = await checkAudio(signal);
+      const now = performance.now();
+      if (busy || revision !== audioChange) {
+        if (quiet || (busy && !busy.onlyHere)) guard = 850;
+        quiet = null;
+        revision = audioChange;
+      }
+      if (now >= deadline) throw new Error('Finish or stop playback in your ChatGPT tabs, then choose Start.');
+      if (busy) {
+        // Chrome keeps this tab's speaker flag set after an actual media end.
+        // It remains a veto. Wake immediately when the flag clears.
+        await ui.delay(400, signal, revision.signal);
+        continue;
+      }
+      quiet ??= ui.deadline(guard);
+      const remaining = quiet.at - now;
+      if (remaining <= 0) return;
+      const wake = quiet.wake ? AbortSignal.any([revision.signal, quiet.wake]) : revision.signal;
+      await ui.delay(Math.min(220, remaining), signal, wake);
     }
   }
 
-  function readyComposer() {
+  function emptyComposer() {
     const form = ui.composer();
-    if (!form || !ui.editor()) throw new Error('Open a ChatGPT conversation with a message composer.');
+    const editor = ui.editor();
+    if (!form || !editor) return null;
     if (ui.stopGenerating()) throw new Error('Wait for the current response to finish, then choose Start.');
-    if (ui.draft() || ui.hasAttachment(form)) throw new Error('Send or clear the existing draft and attachments, then choose Start.');
-    if (!ui.dictate(form)) throw new Error('ChatGPT’s native dictation button is unavailable in this composer.');
+    if (ui.draft(editor) || ui.hasAttachment(form)) throw new Error('Send or clear the existing draft and attachments, then choose Start.');
     return form;
   }
 
   async function transcript(turn, signal) {
-    let last = '';
-    let since = 0;
+    let stable = null;
     return ui.until(() => {
       const form = ui.composer(turn.form);
-      const rec = ui.recording(form);
-      if (rec || !ui.editor() || form?.matches('[aria-busy="true"]') ||
-          [...(form?.querySelectorAll('[aria-busy="true"], [role="progressbar"]') || [])].some(ui.visible)) return null;
+      const editor = ui.editor();
+      if (ui.composerError(form, 'dictation')) throw new Error('ChatGPT couldn’t finish dictation. Review the draft before restarting.');
       if (ui.hasAttachment(form)) throw new Error('Review the attachment in your draft before sending.');
-      const text = ui.draft();
-      if (last !== text) { last = text; since = performance.now(); }
-      return text && ui.send(form) && performance.now() - since >= 500 ? text : null;
-    }, signal, 45000, 'ChatGPT didn’t return a sendable transcript. Check the composer before restarting.');
+      const text = ui.draft(editor);
+      const send = text && ui.send(form);
+      if (!send || ui.recording(form) || form.matches('[aria-busy="true"]') ||
+          [...form.querySelectorAll('[aria-busy="true"], [role="progressbar"]')].some(ui.visible)) {
+        stable = null;
+        return null;
+      }
+      if (!stable || stable.text !== text || stable.editor !== editor || stable.send !== send) {
+        // Preserve the original four 160 ms polling intervals. A late final
+        // word can arrive after 500 ms even without a visible progress bar.
+        stable = { text, editor, send, deadline: ui.deadline(640) };
+      }
+      return performance.now() >= stable.deadline.at ? text : null;
+    }, signal, 45000, 'ChatGPT didn’t return a sendable transcript. Check the composer before restarting.',
+      160, () => stable?.deadline);
   }
 
   async function dictate(s, turn, signal) {
-    readyComposer();
     panel.show('Paused', 'Checking for playback…', true);
-    await waitForQuiet(signal);
+    await waitForQuiet(signal, s.confirmedEnd);
+    s.confirmedEnd = false;
+    const unavailable = 'ChatGPT’s native dictation button is unavailable in this composer.';
+    const available = () => ui.dictate(emptyComposer());
+    if (!available()) {
+      panel.show('Paused', 'Waiting for ChatGPT’s microphone control…', true);
+      await ui.until(available, signal, 3000, unavailable);
+      await waitForQuiet(signal, true);
+    }
+    if (!available()) throw new Error(unavailable);
     turn.phase = 'microphone';
     panel.show('Paused', 'Waiting for microphone access…', true);
     await s.meter.open(signal);
     if (await checkAudio(signal)) throw new Error('Playback started. Choose Start after it finishes.');
-    turn.form = readyComposer();
-    turn.ownsCapture = true;
+    turn.form = emptyComposer();
     const button = ui.dictate(turn.form);
+    if (!button) throw new Error(unavailable);
+    turn.ownsCapture = true;
+    turn.capturePath = location.pathname;
+    turn.startDeadline = performance.now() + 12000;
     button.click();
     panel.show('Paused', 'Starting dictation. If prompted, use ChatGPT’s microphone control.', true);
-    const currentRecording = () => ui.recording(ui.composer(turn.form));
+    const currentRecording = () => {
+      const form = ui.composer(turn.form);
+      const capture = ui.recording(form);
+      if (capture) {
+        turn.capture = capture;
+        turn.form = form;
+      } else if (ui.composerError(form, 'dictation')) {
+        turn.failed = true;
+        throw new Error('ChatGPT reported a dictation error. Check its microphone control and choose Start.');
+      }
+      return capture;
+    };
     await ui.until(currentRecording, signal, 12000, 'Couldn’t confirm native dictation. Check ChatGPT’s microphone controls.');
     turn.phase = 'listening';
-    panel.show('Listening', '', true);
+    let missingSince = null;
     await s.meter.waitForSilence(panel.getSilenceMs, () => {
       if (audible || VoiceRead.activeOnPage()) throw new Error('Playback started. Dictation was cancelled.');
-      if (!currentRecording()) throw new Error('Dictation changed in ChatGPT. Review the composer before restarting.');
-    }, signal);
+      if (currentRecording()) { missingSince = null; return true; }
+      // A redraw may briefly replace or disable Done. Do not finish without
+      // a confirmed control and do not click Dictate a second time.
+      missingSince ??= performance.now();
+      if (performance.now() - missingSince >= 700) {
+        throw new Error('Dictation changed in ChatGPT. Review the composer before restarting.');
+      }
+      return false;
+    }, signal, () => panel.show('Listening', '', true), async checkSignal => {
+      if (await checkAudio(checkSignal)) throw new Error('Playback started. Dictation was cancelled.');
+    });
+    signal.throwIfAborted();
     // Drop every meter track before either transcription or response playback.
     s.meter.release();
-    if (await checkAudio(signal)) throw new Error('Playback started. Dictation was cancelled.');
     const rec = currentRecording();
     if (!rec) throw new Error('Couldn’t confirm the dictation finish control.');
     turn.phase = 'transcript';
@@ -98,17 +177,26 @@
   async function cancelCapture(turn) {
     if (!turn.ownsCapture) return;
     const cancel = () => {
+      if (!turn.ownsCapture) return 'closed';
       const form = ui.composer(turn.form);
       const capture = ui.recording(form);
-      return capture?.cancel || ui.control(form, ['cancel dictation', 'discard dictation', 'cancel recording']) ||
+      const action = capture?.cancel || ui.control(form, ['cancel dictation', 'discard dictation', 'cancel recording']) ||
         (!turn.finishing && capture?.finish);
+      // A new conversation or a user opening Dictate after Finish may
+      // already have its own recorder. Only the original control is ours.
+      if (turn.finishing || turn.capturePath !== location.pathname) {
+        return action && (action === turn.capture?.cancel || action === turn.capture?.finish) ? action : 'closed';
+      }
+      return action;
     };
     let button = cancel();
-    if (!button && !turn.finishing) {
+    if (!button && !turn.failed) {
       // Stop may race ChatGPT replacing its composer after the start click.
-      try { button = await ui.until(cancel, AbortSignal.timeout(1600), 1400, ''); } catch { /* already closed */ }
+      const remaining = turn.phase === 'microphone' ? turn.startDeadline - performance.now() : 0;
+      const timeout = Math.ceil(Math.max(1400, remaining));
+      try { button = await ui.until(cancel, AbortSignal.timeout(timeout + 200), timeout, ''); } catch { /* already closed */ }
     }
-    if (button) button.click();
+    if (button && button !== 'closed' && turn.ownsCapture) button.click();
     turn.ownsCapture = false;
   }
 
@@ -175,7 +263,9 @@
       try {
         if (firstTurn) {
           firstTurn = false;
+          s.meter?.prepare();
           await VoiceRead.playStartCue(s.audio, s.unlocked, signal);
+          s.confirmedEnd = true;
           if (s.mode !== 'voice') {
             await s.audio.close();
             await waitForQuiet(signal);
@@ -196,6 +286,7 @@
           panel.show('Speaking', '', true, true);
         }, () => audible);
         panel.trace('Playback finished');
+        s.confirmedEnd = Boolean(turn.playback.mediaEnded || turn.playback.media?.ended);
         if (s.mode !== 'voice') { s.note = 'Read Aloud finished.'; return; }
       } catch (error) {
         if (s.life.signal.aborted) {
@@ -225,8 +316,9 @@
     const s = { mode, life: new AbortController(), path: location.pathname, note: '', before: null, meter: null };
     try {
       if (document.hidden) throw new Error('Open this ChatGPT tab to start a session.');
-      if (mode === 'voice') readyComposer();
-      else if (mode === 'current') {
+      if (mode === 'voice') {
+        if (!emptyComposer()) throw new Error('Open a ChatGPT conversation with a message composer.');
+      } else if (mode === 'current') {
         panel.beginTrace('Existing reply test');
         const reply = ui.turns().at(-1);
         if (reply?.role !== 'assistant' || ui.stopGenerating() || !ui.finished(reply)) {
@@ -301,7 +393,9 @@
   window.addEventListener('pagehide', () => stop('Session ended.'));
   document.addEventListener('freeze', () => stop('Chrome suspended this tab. Choose Start to resume.'));
   document.addEventListener('play', event => {
-    if (event.target instanceof HTMLMediaElement && ['microphone', 'listening'].includes(session?.turn?.phase)) {
+    if (!(event.target instanceof HTMLMediaElement)) return;
+    audioChanged();
+    if (['microphone', 'listening'].includes(session?.turn?.phase)) {
       stop('Playback started. Dictation was cancelled.');
     }
   }, true);
@@ -311,15 +405,32 @@
     const el = event.target;
     if (!s || !event.isTrusted || !(el instanceof Element)) return;
     const link = el.closest('a[href]');
-    if (event.type === 'pointerdown' && link && link.origin === location.origin && link.pathname !== location.pathname) {
+    const primary = event.type === 'pointerdown' && event.button === 0;
+    if (primary && link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey &&
+        (!link.target || link.target === '_self') && link.origin === location.origin && link.pathname !== location.pathname) {
       stop('Conversation changed. Choose Start in this chat.');
       return;
     }
     const form = ui.composer(s.turn?.form);
     if (!form?.contains(el)) return;
-    const button = el.closest('button');
-    const submit = button && button === ui.send(form) && event.type === 'pointerdown' ||
-      event.type === 'keydown' && event.key === 'Enter' && !event.shiftKey && !event.isComposing;
+    const button = el.closest('button, [role="button"]');
+    if (event.type === 'click') {
+      // A trusted click includes keyboard activation. Leave a manual
+      // recording/finish/cancel to ChatGPT, including during Stop cleanup.
+      if (!button || s.mode !== 'voice') return;
+      const recording = ui.recording(form);
+      const manualStart = button === ui.dictate(form) &&
+        !(s.turn?.phase === 'microphone' && s.turn.ownsCapture && !s.life.signal.aborted);
+      if (manualStart || button === recording?.finish || button === recording?.cancel) {
+        if (s.turn) s.turn.ownsCapture = false;
+        stop('Dictation changed in ChatGPT. Review the composer before restarting.');
+      }
+      return;
+    }
+    const isSend = button && button === ui.send(form);
+    const submit = primary && isSend ||
+      event.type === 'keydown' && event.key === 'Enter' && !event.shiftKey && !event.isComposing &&
+      (isSend || ui.editor()?.contains(el));
     if (s.mode === 'read') {
       if (submit && s.turn) {
         if (s.turn.submitted) { stop('Another message was sent before playback.'); return; }
@@ -329,16 +440,17 @@
       }
       return;
     }
-    if (submit || ['beforeinput', 'paste', 'drop', 'compositionstart'].includes(event.type) && el === ui.editor() &&
+    if (submit || ['beforeinput', 'paste', 'drop', 'compositionstart'].includes(event.type) && ui.editor()?.contains(el) &&
         event.inputType !== 'insertFromDictation') {
       stop('Composer edited. Review your draft in ChatGPT.');
     }
   }
-  for (const type of ['pointerdown', 'keydown', 'beforeinput', 'paste', 'drop', 'compositionstart']) {
+  for (const type of ['pointerdown', 'click', 'keydown', 'beforeinput', 'paste', 'drop', 'compositionstart']) {
     document.addEventListener(type, manualAction, true);
   }
   chrome.runtime.onMessage.addListener(message => {
-    if (message?.type !== 'svc-audio-change') return;
+    if (message?.type !== 'svc-audio-change' || typeof message.audible !== 'boolean') return;
+    audioChanged();
     audible = message.audible;
     if (audible && ['microphone', 'listening'].includes(session?.turn?.phase)) {
       stop('ChatGPT audio started. Dictation was cancelled.');
