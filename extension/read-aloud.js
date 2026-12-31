@@ -69,7 +69,7 @@ const VoiceRead = (() => {
       ui.control(player, ['stop', 'pause']) ||
       (pressed && reader) ||
       (toggle && ['stop', 'pause'].includes(ui.name(toggle)) ? toggle : null);
-    return { stop, idle: !pressed && reader, area, player };
+    return { pressedReader: pressed ? reader : null, stop, idle: !pressed && reader, area, player };
   }
 
   function activeOnPage() {
@@ -130,6 +130,7 @@ const VoiceRead = (() => {
       if (state.stop) {
         this.activeControl = state.stop;
         this.activeSurface = null;
+        this.pressedReply = state.pressedReader === state.stop && state.area?.contains(state.stop);
         if (!state.idle && state.area?.contains(state.stop)) this.activeSurface = 'reply';
         if (!state.idle && this.menu?.contains(state.stop)) this.activeSurface = 'menu';
         this.started = true;
@@ -137,6 +138,8 @@ const VoiceRead = (() => {
       // A permanent Read Aloud button next to a separate, disappearing player
       // is not an idle transition. Require the same toggle or action surface.
       state.returnedToIdle = Boolean(!state.stop && state.idle && (state.idle === this.activeControl ||
+        (this.pressedReply && state.area?.contains(state.idle) &&
+          state.idle.getAttribute('aria-pressed') === 'false') ||
         this.activeSurface === 'reply' && state.area?.contains(state.idle) ||
         this.activeSurface === 'menu' && this.menu?.contains(state.idle)));
       return state;
@@ -178,7 +181,7 @@ const VoiceRead = (() => {
       let announced = false;
       let checkedMenu = false;
       let checkedClosedMenu = false;
-      let missingEndSince = 0;
+      let missingEndSince = null;
       while (performance.now() - began < 1800000) {
         signal.throwIfAborted();
         const state = this.sample();
@@ -200,18 +203,18 @@ const VoiceRead = (() => {
           checkedClosedMenu = true;
           await this.reopenMenu(signal);
         }
-        if (!this.started && elapsed > 10000) {
-          throw new Error(announced ? 'Playback controls are unavailable. Choose Start after the audio finishes.' :
+        if (!this.started && !announced && elapsed > 20000) {
+          throw new Error(
             'Couldn’t confirm Read Aloud started. Try the native action on this reply.');
         }
         // A lost toggle, a buffering pause, or Chrome’s speaker indicator going
         // quiet cannot prove completion. Keep the microphone closed.
-        if (this.started && !state.stop && (!this.media || this.media.paused) && !state.returnedToIdle && !isAudible()) {
-          missingEndSince ||= performance.now();
-          if (performance.now() - missingEndSince > 5000) {
+        if (announced && !state.stop && (!this.media || this.media.paused) && !state.returnedToIdle && !isAudible()) {
+          missingEndSince ??= performance.now();
+          if (performance.now() - missingEndSince > 10000) {
             throw new Error('Playback end is unclear. Choose Start after the audio finishes.');
           }
-        } else missingEndSince = 0;
+        } else missingEndSince = null;
         await ui.waitForChange(120, signal, this.media);
       }
       throw new Error('Choose Start when Read Aloud has finished.');

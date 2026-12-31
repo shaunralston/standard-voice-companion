@@ -52,15 +52,26 @@ const VoicePage = (() => {
     });
   }
 
-  function editor() {
+  function editors() {
     const candidates = [...document.querySelectorAll(editorSelector)].filter(el =>
       visible(el) && (el.matches('textarea') || el.isContentEditable) &&
       !el.matches(':disabled, [readonly], [aria-disabled="true"]') && !el.closest(turnMarker));
+    const named = candidates.filter(el => el.matches('#prompt-textarea, #mobile-composer-prompt'));
+    return named.length ? named : candidates;
+  }
+
+  function composerIssue() {
+    const n = editors().length;
+    return n === 0 ? 'No editable chat field found.' : n > 1 ? 'Multiple message fields found.' : 'Message field found without its composer controls.';
+  }
+
+  function editor() {
+    const candidates = editors();
     return candidates.length === 1 ? candidates[0] : null;
   }
 
   function composer(previous) {
-    const current = editor()?.closest('form, [data-type="unified-composer"], [data-testid="composer"]');
+    const current = editor()?.closest('form, [data-type="unified-composer"], [data-testid="composer"], [data-testid="composer-container"], [data-composer-root]');
     if (current) return current;
     if (visible(previous)) return previous;
     // Dictation can replace the entire form and remove the text editor.
@@ -69,7 +80,45 @@ const VoicePage = (() => {
     return candidates.length === 1 ? candidates[0] : null;
   }
 
-  const draft = (el = editor()) => el ? normalize(el.value ?? el.innerText) : '';
+  const rawDraft = el => el ? normalize(el.value ?? el.innerText) : '';
+  // Never treat length, color, or a missing Send button alone as evidence.
+  const hints = [
+    '[data-placeholder]', '[data-suggestion]', '[data-ghost-text]',
+    '[data-testid*="placeholder" i]', '[data-testid*="suggestion" i]',
+    '[class*="placeholder" i]', '[class*="ghost-text" i]',
+    '[class*="suggestion" i]', '.ProseMirror-widget', '[aria-hidden="true"]'
+  ].join(',');
+  function suggestionOnly(el, form) {
+    if (!el?.isContentEditable || !canTrySuggestion(form)) return false;
+    const raw = rawDraft(el);
+    if (!raw || el.querySelector('img, [data-mention], [data-type="mention"], [role="button"], a, button, [data-attachment]')) return false;
+    // Voice mode normally occupies the Send position on an empty composer.
+    // Require additional evidence from the content itself.
+    const voice = control(form, ['voice', 'voice mode', 'start voice', 'use voice',
+      'start voice mode', 'use voice mode', 'open voice mode', 'start voice chat',
+      'start voice conversation'], ['composer-speech-button', 'voice-mode-button']);
+    const markers = hints + ',[data-prediction],[data-testid*="prediction" i],[class*="prediction" i]';
+    const selector = markers + ',[contenteditable="false"],span,p,div';
+    const candidates = [...el.querySelectorAll(selector)];
+    return candidates.some((node,index) => {
+      if (normalize(node.innerText) !== raw) return false;
+      const marked = node.matches(markers) || Boolean(node.closest('p.is-empty, p[data-placeholder]'));
+      if (!marked && !voice) return false;
+      if (node.isContentEditable) {
+        const style = getComputedStyle(node);
+        const faded = style.color !== getComputedStyle(el).color || Number(style.opacity) < 1;
+        if (!faded || (!voice && !node.matches('[data-prediction],[data-ghost-text],[data-suggestion]'))) return false;
+      }
+      // A hint beside actual user input never qualifies.
+      const copy = el.cloneNode(true);
+      copy.querySelectorAll(selector)[index].remove();
+      return !normalize(copy.textContent);
+    });
+  }
+  function draft(el = editor()) {
+    const raw = rawDraft(el);
+    return raw && el.isContentEditable && suggestionOnly(el, composer()) ? '' : raw;
+  }
   const dictate = form => control(form, ['start dictation', 'dictate', 'dictate message', 'start recording']);
   const send = form => control(form, ['send message', 'send prompt', 'send'], ['send-button']);
   const generatingLabels = ['stop generating', 'stop generating response', 'stop streaming', 'stop response'];
@@ -96,10 +145,54 @@ const VoicePage = (() => {
     const explicit = /dictation|recording|^transcribe$/.test(name(finish));
     return cancel || explicit ? { cancel, finish } : null;
   }
-  const hasAttachment = form => Boolean(form && (
-    [...form.querySelectorAll('input[type="file"]')].some(input => input.files?.length) ||
-    [...form.querySelectorAll('[data-testid^="attachment-preview"], [data-testid="file-thumbnail"], [data-testid="attachment-thumbnail"], [aria-label^="Remove file" i], [aria-label^="Remove attachment" i], [aria-label^="Remove image" i]')].some(visible)
-  ));
+  const attachmentMarkers = [
+    ['preview', '[data-testid^="attachment-preview"]'],
+    ['file thumbnail', '[data-testid="file-thumbnail"]'],
+    ['attachment thumbnail', '[data-testid="attachment-thumbnail"]'],
+    ['remove file control', '[aria-label^="Remove file" i]'],
+    ['remove attachment control', '[aria-label^="Remove attachment" i]'],
+    ['remove image control', '[aria-label^="Remove image" i]']
+  ];
+  function attachmentReasons(form) {
+    if (!form) return [];
+    const reasons = [];
+    for (const input of form.querySelectorAll('input[type="file"]')) {
+      if (input.files?.length) reasons.push(visible(input) ? 'selected file' : 'selected file in hidden input');
+    }
+    for (const [label, selector] of attachmentMarkers) {
+      if ([...form.querySelectorAll(selector)].some(visible)) reasons.push(label);
+    }
+    return reasons;
+  }
+  const hasAttachment = form => attachmentReasons(form).length > 0;
+  // Check for even disabled or
+  // ambiguous Send controls so a failed button lookup alone cannot qualify.
+  function canTrySuggestion(form) {
+    if (!form || !dictate(form) || send(form) || hasAttachment(form)) return false;
+    return ![...form.querySelectorAll(buttonSelector)].some(el =>
+      visible(el) && (/^send(\b|$)/i.test(name(el)) || el.dataset.testid === 'send-button'));
+  }
+  function retainsOriginal(before, after) {
+    if (!before || !after) return false;
+    const compact = value => value.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu, '');
+    const a = compact(before), b = compact(after);
+    return a ? b.includes(a) : after.includes(before);
+  }
+  function inspectBox(form = composer(), el = editor()) {
+    if (!form || !el) return 'Message box unavailable. ' + composerIssue();
+    const hint = rawDraft(el) && canTrySuggestion(form);
+    const text = hint ? '' : rawDraft(el);
+    const reasons = attachmentReasons(form);
+    if (text) {
+      const kind = /^[\s\u200b-\u200f\u2060\ufeff]+$/u.test(text) ? 'invisible characters' :
+        ['placeholder', 'aria-placeholder', 'data-placeholder'].some(a => normalize(el.getAttribute(a)) === text)
+          ? 'text matching placeholder' : 'draft text';
+      reasons.unshift(kind + ' (' + text.length + ' characters)');
+    }
+    return (reasons.length ? 'Blocked by ' + reasons.join(', ') : hint ? 'Possible suggestion. Clear any real draft before Start' : 'No draft or attachment detected') +
+      '. Dictate ' + (dictate(form) ? 'available' : 'unavailable') +
+      '. Send ' + (send(form) ? 'available' : 'unavailable') + '.';
+  }
 
   function includeReplyActions(body) {
     // Some layouts only mark the message body. Find its sibling actions within
@@ -327,7 +420,7 @@ const VoicePage = (() => {
     }
   }
 
-  async function nextReply(before, expected, signal, { timeout = 600000, wasSent = () => false, onAccepted, onUser, note } = {}) {
+  async function nextReply(before, expected, signal, { timeout = 600000, wasSent = () => false, routeVersion = () => 0, onAccepted, onUser, note } = {}) {
     let candidate = null;
     let submittedUser = null;
     let sawGenerating = false;
@@ -335,11 +428,22 @@ const VoicePage = (() => {
     let draftCleared = false;
     let generationEndedAt = null;
     let since = 0;
-    const matchDeadline = performance.now() + 20000;
+    let version = 0;
+    let matchDeadline = performance.now() + 20000;
     return until(() => {
       const list = turns();
       const generating = Boolean(stopGenerating());
       const sent = wasSent();
+      if (version !== routeVersion()) {
+        version = routeVersion();
+        submittedUser = candidate = null;
+        accepted = false;
+        matchDeadline = performance.now() + 20000;
+      }
+      if (version && !submittedUser && !newUser(list, before, expected)) {
+        if (performance.now() >= matchDeadline) throw new Error('First message not matched after URL change. Choose Start in this chat.');
+        return null;
+      }
       if (generating && !sawGenerating && (sent || expected !== undefined || submittedUser)) {
         sawGenerating = true;
         note?.('Generation seen');
@@ -376,6 +480,12 @@ const VoicePage = (() => {
       // rendered user message after submission. Continue following its identity.
       const latestUser = list.findLast(t => t.role === 'user');
       const sameUser = sameTurn(submittedUser, latestUser);
+      if (version && !sameUser && newUser(list, before, expected) === latestUser && latestUser) {
+        submittedUser = latestUser;
+        candidate = null;
+        onUser?.(latestUser);
+        return null;
+      }
       if (submittedUser && latestUser && !sameUser && !existed(latestUser, before)) {
         throw new Error('A different message appeared before this reply finished.');
       }
@@ -402,7 +512,7 @@ const VoicePage = (() => {
   const player = () => [...document.querySelectorAll(nativePlayer)].find(visible);
   const playingMedia = () => [...document.querySelectorAll('audio, video')].some(el => !el.paused && !el.ended);
 
-  return { normalize, visible, name, control, editor, composer, draft, dictate, send, stopGenerating,
+  return { canTrySuggestion, retainsOriginal, rawDraft, suggestionOnly, inspectBox, normalize, visible, name, control, editor, composer, composerIssue, draft, dictate, send, stopGenerating,
     cancelRecording, recording, hasAttachment, turns, baseline, newUser, appendedReply, sameTurn, actions, read, more, stopRead, readerActive, finished, nextReply,
     locate, player, nativePlayer, playingMedia, abortable, delay, waitForChange, until };
 })();

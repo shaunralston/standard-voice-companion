@@ -39,14 +39,17 @@ const VoicePanel = (() => {
     }
     .detail { margin: 0 0 10px; color: var(--subtle); font-size: 12px; overflow-wrap: anywhere; }
     .detail:empty { display: none; }
+    section { max-height: calc(100dvh - 128px); overflow: auto; }
     .prefs { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 11px; }
     .setting-label { justify-content: space-between; }
     output { color: var(--subtle); font-variant-numeric: tabular-nums; }
-    input { width: 100%; margin: 7px 0 12px; accent-color: var(--accent); }
+    input[type=range] { width: 100%; margin: 7px 0 12px; accent-color: var(--accent); }
     .tests { display: flex; gap: 6px; flex-wrap: wrap; }
     .test { font-size: 12px; padding: 5px 10px; }
     details { margin-top: 10px; color: var(--subtle); font-size: 12px; }
-    summary { cursor: pointer; }
+    summary { cursor: pointer; padding: 4px 0; font-weight: 550; color: var(--ink); }
+    details[open] summary { margin-bottom: 5px; }
+    .version { font-size: 11px; color: var(--subtle); text-align: right; margin: 10px 0 0; }
     .trace { user-select: text; overflow-wrap: anywhere; margin: 6px 0; }
     @media (max-width: 540px) { :host { right: 8px; width: min(254px, calc(100vw - 16px)); } }
     @media (max-height: 480px) { :host { bottom: 8px; } section { max-height: calc(100dvh - 16px); overflow: auto; } }
@@ -69,7 +72,7 @@ const VoicePanel = (() => {
     const panel = make('section', root);
     panel.setAttribute('aria-label', 'Standard Voice Companion');
     const head = make('header', panel);
-    make('h2', head, 'Standard Voice Companion');
+    make('h2', head, 'Standard Voice Companion').title = 'Version ' + chrome.runtime.getManifest().version;
     const settings = make('button', head, 'Settings', 'settings-toggle');
     settings.setAttribute('aria-expanded', 'false');
     settings.setAttribute('aria-controls', 'preferences');
@@ -85,6 +88,7 @@ const VoicePanel = (() => {
     const row = make('div', panel, '', 'controls');
     const primary = make('button', row, 'Start', 'primary');
     const interrupt = make('button', row, 'Interrupt');
+    make('p', panel, 'Clear any real draft before Start. Dictation sends automatically.', 'detail');
     const prefs = make('div', panel, '', 'prefs');
     prefs.id = 'preferences';
     prefs.hidden = true;
@@ -94,19 +98,30 @@ const VoicePanel = (() => {
     output.htmlFor = 'silence';
     const range = make('input', prefs);
     Object.assign(range, { type: 'range', id: 'silence', min: '500', max: '4000', step: '100' });
-    const tests = make('div', prefs, '', 'tests');
+    const advanced = make('details', prefs);
+    make('summary', advanced, 'Advanced Settings');
+    const tests = make('div', advanced, '', 'tests');
     const current = make('button', tests, 'Read this reply', 'test');
     current.title = 'Test automatic playback of the latest finished reply';
     const test = make('button', tests, 'Read next reply', 'test');
     test.title = 'Test native Read Aloud with a typed message';
     const details = make('details', prefs);
-    make('summary', details, 'Playback details');
+    make('summary', details, 'Diagnostics');
+    const check = make('button', details, 'Check message box', 'test');
+    check.onclick = event => {
+      if (!event.isTrusted || active) return;
+      const report = VoicePage.inspectBox();
+      trace(report);
+      show('Paused', report, false);
+    };
     const version = 'v' + chrome.runtime.getManifest().version;
-    const log = make('p', details, version + ' · No playback check yet.', 'trace');
+    make('p', prefs, 'Version ' + chrome.runtime.getManifest().version, 'version');
+    const log = make('p', details, 'No activity yet.', 'trace');
     const copy = make('button', details, 'Copy details', 'test');
     let stages = [];
     function trace(stage) {
-      if (stages.includes(stage)) return;
+      if (stages.at(-1) === stage) return;
+      if (stages.length >= 32) stages.shift();
       stages.push(stage);
       log.textContent = version + ' · ' + stages.join(' → ');
       copy.textContent = 'Copy details';
@@ -148,7 +163,7 @@ const VoicePanel = (() => {
     primary.onclick = event => {
       if (!event.isTrusted) return;
       if (active) onStop();
-      else onStart('voice');
+      else onStart('voice', true);
     };
     interrupt.onclick = event => { if (event.isTrusted) onInterrupt(); };
     test.onclick = event => { if (event.isTrusted) onStart('read'); };
@@ -163,6 +178,7 @@ const VoicePanel = (() => {
       detail.textContent = message;
       primary.textContent = running ? 'Stop' : 'Start';
       primary.title = running ? 'End this session' : 'Start a voice session that continues when you switch apps';
+      check.disabled = running;
       test.disabled = running;
       current.disabled = running;
       interrupt.disabled = !canInterrupt;

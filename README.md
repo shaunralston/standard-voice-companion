@@ -1,49 +1,49 @@
 # Standard Voice Companion
 
-**[Download the Chrome extension (.zip)](./standard-voice-companion.zip?raw=true)**
+**[Download 1.1.3 for Chrome](https://github.com/shaunralston/standard-voice-companion/raw/refs/heads/main/standard-voice-companion.zip)** · [Quick start PDF](docs/START-HERE.pdf) · [Privacy](docs/privacy.html) · [Report a problem](https://github.com/shaunralston/standard-voice-companion/issues)
 
-Take turns speaking in the ChatGPT conversation you already have open. Speak a message, pause, and hear ChatGPT read its answer. When the reply finishes, Companion listens for your next turn. Your selected model, reasoning level, memory settings, and Read Aloud voice all come from ChatGPT.
+*For people who value what ChatGPT has to say as much as how it sounds.*
 
-## Install in desktop Chrome
+Open a ChatGPT conversation, click **Start**, and speak. When you pause, Companion sends your dictation, plays the reply through Read Aloud, then listens again. You keep the model, conversation and settings you selected in ChatGPT. No separate API key is needed.
 
-1. Download the ZIP using the link above. On a Mac, double-click the ZIP to open it. On Windows, right-click it and choose **Extract All**. Move the extracted folder somewhere you’ll keep it. Inside you’ll find **START-HERE.pdf**, a guide with pictures, and a folder called **extension**.
-2. In Chrome, type `chrome://extensions` in the address bar and press **Enter**. Switch on **Developer mode** in the upper right.
-3. Click **Load unpacked**. In the folder you just extracted, select the folder named **extension**.
-4. Refresh your signed-in ChatGPT tab. When you see the **Standard Voice Companion** panel in the lower right, click **Start** to begin.
+> **Dictation sends automatically.** Save or clear real drafts and remove attachments before starting. If ChatGPT hides the Send button, an unsent draft can resemble a gray suggestion. Use **Stop** to end the session.
 
-You’ll need desktop Chrome 120 or later and a ChatGPT account with native dictation and Read Aloud available. This release recognizes English interface controls. [Illustrated quick-start guide (PDF)](docs/START-HERE.pdf)
+## What changed in 1.1.3
 
-![Yesterday’s fictional chat about a new salesman’s starting pay, followed by today’s spoken question with Companion listening.](docs/screenshots/01-listening.png)
+One Start button handles both empty message boxes and gray suggested replies. This addresses a pause that could happen before dictation or between turns. Settings now groups playback tests under **Advanced Settings** and troubleshooting tools under **Diagnostics**.
 
-## Try a voice turn
+## Install or update
 
-Leave the composer empty and click **Start**. Allow microphone access for ChatGPT if Chrome asks. When the panel says **Listening**, say “Reply with the word hello” and pause. Watch for **Thinking**, then **Speaking**. After the answer ends, wait for **Listening** and speak again.
+You need Chrome 120 or later on a desktop computer, an English ChatGPT interface, and an account with Dictate and Read Aloud available.
 
-<img src="docs/screenshots/Standard-Voice-Companion.png" width="340" alt="The Companion panel shows Listening for your voice, Thinking while ChatGPT finishes its reply, and Speaking while Read Aloud plays.">
+1. **[Download the extension ZIP](./standard-voice-companion.zip?raw=true)**. On Mac, double-click it. On Windows, right-click and choose **Extract All**. Keep the extracted folder somewhere permanent.
+2. Open `chrome://extensions` and turn on **Developer mode**. If updating, disable your earlier copy first.
+3. Click **Load unpacked** and select the **extension** folder inside the extracted package.
+4. Refresh your signed-in [ChatGPT](https://chatgpt.com/) tab. Click **Start** and allow microphone access if prompted.
 
-You’ll hear a short tone at the start of the session. Once the panel shows **Listening**, you can switch to another app or minimize Chrome. Keep the chat open and your computer awake. To end background listening, return to the panel and choose **Stop**. If Chrome suspends the tab, return to it and choose **Start** again.
+## Try two turns
 
-- **Settings → Silence after speech** adjusts how long a pause ends your turn. The default is **1.2 seconds**. Choose from **0.5 to 4.0 seconds**.
-- **Interrupt** lets you take the next turn while ChatGPT is generating or speaking. **Stop** ends the session.
-- **Settings → Read this reply** tries automatic playback on a finished answer with the microphone closed.
+When **Listening** appears, say “Reply with just hello.” Pause and let the reply finish. After **Preparing** changes to **Listening**, ask a follow-up without clicking anything.
 
-## Pick up yesterday’s conversation
+<img src="docs/screenshots/Standard-Voice-Companion.png" width="340" alt="Examples of the Listening, Thinking and Speaking states">
 
-“Remember our conversation from yesterday about the new salesman in the office?” In this fictional example, ChatGPT recalls the 40% pay difference and asks whether you’ve talked to your supervisor. Reopen the original chat to continue its thread. In a separate chat, recall depends on the details available through ChatGPT’s memory and chat-history settings. [How memory works in ChatGPT](https://help.openai.com/en/articles/8590148-memory-in-chatgpt)
+*Earlier panel examples. The controls in 1.1.3 are grouped under Settings.*
 
-![The Speaking panel reads a fictional reply about the earlier pay conversation and asks about talking to a supervisor.](docs/screenshots/02-speaking.png)
+| To do this | Use |
+| --- | --- |
+| Give yourself more time between phrases | Settings → Silence after speech. Try 2 seconds instead of the 1.2-second default. |
+| Take the next turn early | Interrupt while ChatGPT is speaking or generating |
+| Test playback without opening the microphone | Settings → Advanced Settings → Read this reply |
+| Check for a draft or attachment | Settings → Diagnostics → Check message box |
+| End the session | Stop |
 
-For more time between phrases, try a 2.0-second pause. [See the pause slider](docs/screenshots/03-pause-setting.png)
+Keep the computer awake. If Chrome suspends the tab, return to the conversation and press Start again. If something goes wrong, open **Settings → Diagnostics → Copy details** before restarting. Review the text before sharing it in an issue. Include your Chrome version and what happened. Leave out private messages.
 
-## Privacy and support
+## Privacy and development
 
-Companion operates visible controls on chatgpt.com. ChatGPT handles the audio you dictate and the messages you send. A temporary local microphone stream measures volume to recognize pauses. Companion saves the silence setting on your device. The extension uses your existing ChatGPT session and requires no separate API key.
+Companion uses the controls on chatgpt.com. ChatGPT processes the dictated audio and messages under your account settings. A temporary local microphone stream measures volume to detect pauses. The extension saves the silence interval locally. The ZIP includes the [privacy policy](docs/privacy.html).
 
-If a reply stays silent, open **Settings → Playback details → Copy details** before retrying. For a first bug report, share that line in this repository’s **Issues** tab. It contains only the version and the steps reached. The download includes the full policy in **privacy.html**.
-
-## Run from source
-
-Chrome can load the repository’s **extension** folder directly. For development checks, use Node.js 22 or later and run the following from the repository root.
+To install from source, load the repository’s **extension** folder directly. For the test suite, use Node.js 22 or later.
 
 ```sh
 npm install
@@ -51,10 +51,6 @@ npx playwright install chromium
 npm test
 ```
 
-The browser tests use a local sample conversation and a synthetic microphone. Standard Voice Companion is an independent community project.
+Standard Voice Companion is an independent community project by Shaun Ralston. It is unaffiliated with OpenAI and may need updates when ChatGPT changes its interface.
 
-## License
-
-Standard Voice Companion is free and open source under the [MIT License](LICENSE).
-
-Copyright (c) 2026 Shaun Ralston.
+[MIT License](LICENSE) · Copyright © 2026 Shaun Ralston

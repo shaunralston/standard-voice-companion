@@ -26,11 +26,25 @@
     }
   }
 
-  function readyComposer() {
+  function readyComposer(s, turn) {
     const form = ui.composer();
-    if (!form || !ui.editor()) throw new Error('Open a ChatGPT conversation with a message composer.');
+    if (!form || !ui.editor()) throw new Error(ui.composerIssue());
     if (ui.stopGenerating()) throw new Error('Wait for the current response to finish, then choose Start.');
-    if (ui.draft() || ui.hasAttachment(form)) throw new Error('Send or clear the existing draft and attachments, then choose Start.');
+    const raw = ui.rawDraft(ui.editor());
+    if (ui.hasAttachment(form)) throw new Error(ui.inspectBox(form));
+    if (turn.initial !== undefined && raw && turn.initial !== raw) {
+      throw new Error('Message box changed. Check it before restarting.');
+    }
+    if (raw && ui.draft()) {
+      if (!s.gray || !ui.canTrySuggestion(form) ||
+          (s.confirmed !== undefined && raw !== s.confirmed) ||
+          (turn.initial !== undefined && raw !== turn.initial)) {
+        throw new Error(s.confirmed !== undefined && raw !== s.confirmed ? 'Message box changed. Review before restarting.' : ui.inspectBox(form));
+      }
+      panel.trace('Gray suggestion mode checked controls');
+    }
+    else if (raw) panel.trace('Gray suggestion detected automatically');
+    turn.initial ??= raw;
     if (!ui.dictate(form)) throw new Error('ChatGPT’s native dictation button is unavailable in this composer.');
     return form;
   }
@@ -45,32 +59,71 @@
           [...(form?.querySelectorAll('[aria-busy="true"], [role="progressbar"]') || [])].some(ui.visible)) return null;
       if (ui.hasAttachment(form)) throw new Error('Review the attachment in your draft before sending.');
       const text = ui.draft();
+      if (turn.hint && text && ui.retainsOriginal(turn.hint, text)) {
+        if (!ui.send(form)) { last = ''; return null; }
+        throw new Error('Suggestion still present. Review the message before sending.');
+      }
       if (last !== text) { last = text; since = performance.now(); }
       return text && ui.send(form) && performance.now() - since >= 500 ? text : null;
     }, signal, 45000, 'ChatGPT didn’t return a sendable transcript. Check the composer before restarting.');
   }
 
+  async function waitForComposer(s, turn, signal) {
+    const deadline = performance.now() + 8000;
+    while (true) {
+      signal.throwIfAborted();
+      const form = ui.composer();
+      if (form && ui.editor() && ui.dictate(form) && !ui.stopGenerating()) {
+        const el = ui.editor();
+        if (ui.rawDraft(el) && !ui.send(form) && !ui.hasAttachment(form)) {
+          if (ui.suggestionOnly(el, form)) panel.trace('Gray suggestion detected automatically');
+          else if (!document.hidden && document.activeElement !== el) {
+            panel.trace('Rechecking after focus');
+            el.focus({ preventScroll: true });
+            await ui.delay(300, signal);
+            signal.throwIfAborted();
+          }
+        }
+        return readyComposer(s, turn);
+      }
+      if (performance.now() >= deadline) return readyComposer(s, turn);
+      await ui.delay(200, signal);
+    }
+  }
+
   async function dictate(s, turn, signal) {
-    readyComposer();
-    panel.show('Paused', 'Checking for playback…', true);
+    panel.trace('Checking composer');
+    panel.show('Preparing', 'Waiting for the message box…', true);
+    await waitForComposer(s, turn, signal);
+    panel.trace('Composer ready');
+    panel.show('Preparing', 'Checking for playback…', true);
     await waitForQuiet(signal);
+    panel.trace('Audio quiet');
     turn.phase = 'microphone';
-    panel.show('Paused', 'Waiting for microphone access…', true);
+    panel.show('Preparing', 'Waiting for microphone access…', true);
     await s.meter.open(signal);
+    panel.trace("Microphone opened");
     if (await checkAudio(signal)) throw new Error('Playback started. Choose Start after it finishes.');
-    turn.form = readyComposer();
+    turn.form = readyComposer(s, turn);
+    turn.hint = ui.rawDraft(ui.editor()) || turn.initial || s.confirmed || '';
+    delete s.confirmed;
     turn.ownsCapture = true;
     const button = ui.dictate(turn.form);
     button.click();
-    panel.show('Paused', 'Starting dictation. If prompted, use ChatGPT’s microphone control.', true);
+    panel.trace('Dictate clicked');
+    panel.show('Preparing', 'Starting dictation. If prompted, use ChatGPT’s microphone control.', true);
     const currentRecording = () => ui.recording(ui.composer(turn.form));
     await ui.until(currentRecording, signal, 12000, 'Couldn’t confirm native dictation. Check ChatGPT’s microphone controls.');
+    panel.trace('Listening');
     turn.phase = 'listening';
     panel.show('Listening', '', true);
     await s.meter.waitForSilence(panel.getSilenceMs, () => {
       if (audible || VoiceRead.activeOnPage()) throw new Error('Playback started. Dictation was cancelled.');
       if (!currentRecording()) throw new Error('Dictation changed in ChatGPT. Review the composer before restarting.');
-    }, signal);
+    }, signal, () => {
+      panel.trace("Speech detected");
+      panel.show("Listening", "Speech detected. Pause to send.", true);
+    });
     // Drop every meter track before either transcription or response playback.
     s.meter.release();
     if (await checkAudio(signal)) throw new Error('Playback started. Dictation was cancelled.');
@@ -85,13 +138,14 @@
     turn.ownsCapture = false;
     const form = ui.composer();
     const send = ui.send(form);
-    if (!send || ui.draft() !== turn.expected || ui.hasAttachment(form) || ui.stopGenerating()) {
+    if (!send || ui.retainsOriginal(turn.hint, ui.rawDraft(ui.editor())) || ui.draft() !== turn.expected || ui.hasAttachment(form) || ui.stopGenerating()) {
       throw new Error('The draft changed. Review it in ChatGPT before sending.');
     }
     turn.before = ui.baseline();
     turn.submitted = true;
     turn.phase = 'reply';
-    panel.beginTrace('Send clicked');
+    panel.trace('Send clicked');
+    turn.sentAt = performance.now();
     send.click();
   }
 
@@ -155,6 +209,7 @@
     return ui.nextReply(turn.before, turn.expected, signal, {
       wasSent: () => turn.submitted === true,
       note: panel.trace,
+      routeVersion: () => turn.routeVersion || 0,
       onUser(user) {
         turn.user = user;
         panel.trace('Sent message found');
@@ -168,7 +223,9 @@
 
   async function run(s) {
     let firstTurn = true;
+    let cycle = 0;
     while (!s.life.signal.aborted) {
+      if (s.mode === "voice") panel.trace("Turn " + (++cycle));
       const turn = { phase: 'setup', interrupted: false, cancel: new AbortController() };
       s.turn = turn;
       const signal = AbortSignal.any([s.life.signal, turn.cancel.signal]);
@@ -183,6 +240,15 @@
         }
         const reply = await responseFor(s, turn, signal);
         signal.throwIfAborted();
+        if (turn.routeVersion) {
+          const list = ui.turns();
+          if (list.filter(t => t.role === 'user').length !== 1 ||
+              !ui.newUser(list, turn.before, turn.expected) || !ui.sameTurn(reply, list.at(-1))) {
+            throw new Error('Couldn’t verify your first message in this chat. Choose Start here.');
+          }
+          panel.trace('First message verified');
+        }
+        turn.phase = 'verified';
         panel.trace('Reply identified');
         if (await checkAudio(signal)) throw new Error('Another player is active. Stop playback before trying Read Aloud.');
         turn.phase = 'playback';
@@ -196,7 +262,8 @@
           panel.show('Speaking', '', true, true);
         }, () => audible);
         panel.trace('Playback finished');
-        if (s.mode !== 'voice') { s.note = 'Read Aloud finished.'; return; }
+        if (s.mode !== 'voice') { s.note = 'Playback test complete. Choose Start for hands-free conversation.'; return; }
+        panel.trace('Restarting listening');
       } catch (error) {
         if (s.life.signal.aborted) {
           if (turn.playback?.sent) {
@@ -220,12 +287,15 @@
     }
   }
 
-  function start(mode) {
+  function start(mode, gray = false) {
     if (session) return;
-    const s = { mode, life: new AbortController(), path: location.pathname, note: '', before: null, meter: null };
+    const s = { mode, gray, life: new AbortController(), path: location.pathname, note: '', before: null, meter: null };
     try {
       if (document.hidden) throw new Error('Open this ChatGPT tab to start a session.');
-      if (mode === 'voice') readyComposer();
+      if (mode === 'voice') {
+        panel.beginTrace(gray ? 'Start pressed (compatibility)' : 'Start pressed (automatic)');
+        if (gray) s.confirmed = ui.rawDraft(ui.editor());
+      }
       else if (mode === 'current') {
         panel.beginTrace('Existing reply test');
         const reply = ui.turns().at(-1);
@@ -244,7 +314,7 @@
       s.unlocked.catch(() => {});
       if (mode === 'voice') s.meter = new VoiceMic.Meter(s.audio);
       session = s;
-      panel.show('Paused', 'Starting…', true);
+      panel.show('Preparing', 'Starting…', true);
       navigator.locks.request('standard-voice-companion-session', { ifAvailable: true }, async lock => {
         if (!lock) throw new Error('Stop the Companion session in your other ChatGPT tab first.');
         await run(s);
@@ -253,11 +323,13 @@
       }).finally(() => {
         closeAudio(s);
         session = null;
+        if (s.note) panel.trace(s.note);
         panel.show('Paused', s.note, false);
       });
     } catch (error) {
       closeAudio(s);
       session = null;
+      panel.trace(error.message);
       panel.show('Paused', error.message, false);
     }
   }
@@ -285,16 +357,38 @@
     panel.show('Paused', 'Interrupting…', true);
   }
 
-  function routeChanged() {
+  function routeChanged(event) {
     const s = session;
     const path = location.pathname;
-    if (!s || s.path === path) return;
+    if (!s || s.life.signal.aborted || s.path === path) return;
     const turn = s.turn;
-    const created = path.match(/^(.*?)\/(?:c|uc)\/[^/]+\/?$/);
-    const initial = s.path.replace(/\/project\/?$/, '').replace(/\/$/, '');
-    // Sending the first message assigns the existing new chat a conversation URL.
-    if (turn?.submitted && turn.before?.userCount === 0 && created && created[1] === initial) s.path = path;
-    else stop('Conversation changed. Choose Start in this chat.');
+    const conversation = /\/(c|uc)\/[^/]+\/?$/;
+    const from = s.path.match(conversation);
+    const to = path.match(conversation);
+    const back = event?.type === 'popstate' || event?.navigationType === 'traverse';
+    if (!back && s.path.replace(/\/$/, '') === path.replace(/\/$/, '')) {
+      s.path = path;
+      return;
+    }
+    // First send may assign a temporary URL before the final conversation ID.
+    // Require a fresh transcript match after each handoff, before any playback.
+    const first = turn?.submitted && turn.phase === 'reply' && turn.before?.userCount === 0;
+    const initial = !from && /^\/(?:g\/[^/]+(?:\/project)?\/?)?$/.test(s.path);
+    const settling = turn?.routeVersion === 1 && from &&
+      (from[1] === 'uc' || event?.navigationType === 'replace' || performance.now() - turn.sentAt < 10000);
+    if (!back && first && to && (initial || settling) &&
+        turn.expected && performance.now() - turn.sentAt < 60000) {
+      turn.routeVersion = (turn.routeVersion || 0) + 1;
+      panel.trace(turn.routeVersion === 1 ? 'New chat URL assigned' : 'New chat URL updated');
+      s.path = path;
+      return;
+    }
+    if (!back && first && s.mode === 'read' && initial && to && path.slice(0,to.index) === s.path.replace(/\/project\/?$/, '').replace(/\/$/, '')) {
+      s.path = path;
+      return;
+    }
+    panel.trace('Route ' + (from?.[1] || 'page') + ' to ' + (to?.[1] || 'page'));
+    stop('Conversation changed. Choose Start in this chat.');
   }
   window.navigation?.addEventListener('currententrychange', routeChanged);
   window.addEventListener('popstate', routeChanged);
@@ -311,7 +405,7 @@
     const el = event.target;
     if (!s || !event.isTrusted || !(el instanceof Element)) return;
     const link = el.closest('a[href]');
-    if (event.type === 'pointerdown' && link && link.origin === location.origin && link.pathname !== location.pathname) {
+    if ((event.type === 'pointerdown' || (event.type === 'keydown' && event.key === 'Enter')) && link && link.origin === location.origin && link.pathname !== location.pathname) {
       stop('Conversation changed. Choose Start in this chat.');
       return;
     }

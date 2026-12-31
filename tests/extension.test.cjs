@@ -202,10 +202,11 @@ test('Read next reply exercises real DOM audio without opening a microphone', as
   await page.reload();
   await button(panel, 'Settings').click();
   assert.equal(await panel.getByRole('slider').inputValue(), '1000');
+  await panel.getByText('Advanced Settings', { exact: true }).click();
   await button(panel, 'Read next reply').click();
   await page.getByRole('textbox').fill('Typed test');
   await page.getByRole('button', { name: 'Send message' }).click();
-  await panel.getByText('Read Aloud finished.').waitFor();
+  await panel.getByText('Playback test complete. Choose Start for hands-free conversation.').waitFor();
   const result = await stats(page);
   assert.deepEqual(result.sequence, ['send', 'speak', 'ended']);
   assert.equal(result.starts, 0);
@@ -237,7 +238,7 @@ for (const promptStyle of ['decorated', 'unmarked']) {
     assert.equal(result.wrongReads, 0);
     assert.equal(result.overlap, false);
     await button(panel, 'Settings').click();
-    await panel.getByText('Playback details', { exact: true }).click();
+    await panel.getByText('Diagnostics', { exact: true }).click();
     const details = await panel.locator('.trace').innerText();
     assert.match(details, /Send clicked.*Draft cleared.*Reply identified.*Speaker clicked.*Playback finished/);
     assert.doesNotMatch(details, /A local test/);
@@ -254,6 +255,7 @@ test('Read this reply plays an existing answer without sending or opening a micr
     window.readerActivation = navigator.userActivation.isActive;
   }, { once: true }));
   await button(panel, 'Settings').click();
+  await panel.getByText('Advanced Settings', { exact: true }).click();
   await button(panel, 'Read this reply').click();
   // Poll inside the page. Repeated Playwright locator evaluations can grant
   // fresh user activation and change the autoplay conditions being tested.
@@ -261,13 +263,13 @@ test('Read this reply plays an existing answer without sending or opening a micr
     const root = document.getElementById('standard-voice-companion').shadowRoot;
     return root.querySelector('button.primary').textContent === 'Start' && root.querySelector('.detail').textContent;
   }, undefined, { timeout: 16000 });
-  assert.equal(await panel.locator('.detail').innerText(), 'Read Aloud finished.');
+  assert.equal(await panel.locator('[role=status] .detail').innerText(), 'Playback test complete. Choose Start for hands-free conversation.');
   assert.equal(await page.evaluate(() => window.readerActivation), false);
   const result = await stats(page);
   assert.deepEqual(result.sequence, ['send', 'speak', 'ended']);
   assert.equal(result.wrongReads, 0);
   assert.equal(result.starts, 0);
-  await panel.getByText('Playback details', { exact: true }).click();
+  await panel.getByText('Diagnostics', { exact: true }).click();
   const details = await panel.locator('.trace').innerText();
   assert.match(details, /^v[\d.]+ · Existing reply test → Reply identified → Speaker clicked → Playback started → Playback finished$/);
 });
@@ -275,6 +277,7 @@ test('Read this reply plays an existing answer without sending or opening a micr
 test('Read this reply explains when the conversation has no completed answer', async t => {
   const { page, panel } = await open(t, { newChat: true });
   await button(panel, 'Settings').click();
+  await panel.getByText('Advanced Settings', { exact: true }).click();
   await button(panel, 'Read this reply').click();
   await panel.getByText(/couldn’t identify a finished reply/).waitFor();
   assert.deepEqual((await stats(page)).sequence, []);
@@ -296,7 +299,7 @@ test('Stop during transcription preserves the returned draft', async t => {
   await page.waitForFunction(() => document.querySelector('textarea')?.value === 'A local test message');
   assert.equal((await stats(page)).sends, 0);
   await button(panel, 'Start').click();
-  await panel.getByText(/existing draft/).waitFor();
+  await panel.getByText(/Blocked by draft text/).waitFor();
   assert.equal((await stats(page)).starts, 1);
 });
 
@@ -358,7 +361,7 @@ test('Chrome freezing the page ends capture and resuming the page does not submi
 test('an attachment prevents capture and submission', async t => {
   const { page, panel } = await open(t, { attachment: true });
   await button(panel, 'Start').click();
-  await panel.getByText(/existing draft and attachments/).waitFor();
+  await panel.getByText(/Blocked by .*(attachment|file|thumbnail|preview|image)/).waitFor();
   assert.equal((await stats(page)).starts, 0);
   assert.equal((await stats(page)).sends, 0);
 });

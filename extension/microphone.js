@@ -77,7 +77,7 @@ const VoiceMic = (() => {
       }
     }
 
-    async waitForSilence(getThreshold, checkRecording, signal) {
+    async waitForSilence(getThreshold, checkRecording, signal, onSpeech = () => {}) {
       signal.throwIfAborted();
       const detector = new SilenceDetector();
       const levels = this.levels;
@@ -103,7 +103,10 @@ const VoiceMic = (() => {
                 checkRecording();
                 lastCheck = timeMs;
               }
-              if (detector.sample(rms, timeMs, getThreshold())) resolve();
+              const waiting = detector.lastVoice === null;
+              const done = detector.sample(rms, timeMs, getThreshold());
+              if (waiting && detector.lastVoice !== null) onSpeech();
+              if (done) resolve();
             } catch (error) { reject(error); }
           };
           if (levels.port) {
